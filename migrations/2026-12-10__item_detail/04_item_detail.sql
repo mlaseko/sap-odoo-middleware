@@ -10,7 +10,8 @@
 --   SELECT catalogue.item_detail('LR100149', 'staff');     -- + sister-company price and stock per warehouse
 --   SELECT * FROM catalogue.item_stock_prices(ARRAY['LR100149','VAG12861']);   -- lists: stock and price only
 --
--- Never returns cost (SAP price list 1). 'public' returns retail (list 3) and total availability;
+-- Never returns cost (SAP price list 1), and never oitm.sell_price_tzs, which holds cost on some items (audit
+-- 2026-09-27). 'public' returns retail (list 3) and total availability;
 -- 'staff' adds the sister-company price (list 5) and the warehouses.
 -- Live SAP identity, stock and prices come through autohub_live (03). Without the link, or when it fails,
 -- the reader still answers from Parts_Catalog's own copies and says so ("live": false, with their date).
@@ -412,8 +413,9 @@ BEGIN
       INTO v_stock FROM (SELECT 1) one LEFT JOIN public."NeonAutoHubProducts" h ON h."ItemCode" = v_code;
   END IF;
   IF v_price IS NULL THEN
-    v_price := jsonb_strip_nulls(jsonb_build_object('live', false, 'retail', v_oitm.sell_price_tzs, 'currency', CASE WHEN v_oitm.sell_price_tzs IS NOT NULL THEN 'TZS' END,
-                 'asOf', v_oitm.price_last_updated, 'note', 'catalogue copy, not live: do not quote it'));
+    -- No live price: none at all. oitm.sell_price_tzs is not a selling price (audit 2026-09-27: it holds cost, PL01,
+    -- on invoice-created items and PL02 on others), so it is never returned.
+    v_price := jsonb_build_object('live', false, 'note', 'No live price: SAP could not be read.');
   END IF;
 
   v_show := catalogue.status_usable(v_oitm.lookup_status) OR coalesce((v_stock->>'onHand')::numeric, 0) > 0;
@@ -465,12 +467,13 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     NULL;  -- the link is missing or failing: answer from the copies below, marked live = false
   END;
+  -- Stock from the copies (dated, live = false); no price: oitm.sell_price_tzs holds cost on some items.
   RETURN QUERY
-    SELECT c, coalesce(h."OnHandSap", o.stock_on_hand)::numeric, h."AvailableCache"::numeric, o.sell_price_tzs::numeric, NULL::numeric,
-           CASE WHEN o.sell_price_tzs IS NOT NULL THEN 'TZS' END, h."SyncedAt"::timestamptz, false
+    SELECT c, coalesce(h."OnHandSap", o.stock_on_hand)::numeric, h."AvailableCache"::numeric, NULL::numeric, NULL::numeric,
+           NULL::text, h."SyncedAt"::timestamptz, false
       FROM unnest(v_codes) c
       LEFT JOIN public."NeonAutoHubProducts" h ON h."ItemCode" = c
-      LEFT JOIN LATERAL (SELECT stock_on_hand, sell_price_tzs FROM public.oitm WHERE upper(oitm.item_code) = c ORDER BY id DESC LIMIT 1) o ON true;
+      LEFT JOIN LATERAL (SELECT stock_on_hand FROM public.oitm WHERE upper(oitm.item_code) = c ORDER BY id DESC LIMIT 1) o ON true;
 END
 $$;
 

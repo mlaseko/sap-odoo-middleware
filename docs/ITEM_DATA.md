@@ -103,10 +103,14 @@ enrichment jobs and the migrations in `migrations/`.
 | `factoryCodes` (with meanings) | `oitm_factory_codes` + `pr_codes` | catalogue |
 | `relatedParts` (first 50), `relatedPartsTotal` | `oitm_related_parts` | catalogue |
 
-When the link to MolasAutoHub is missing or failing, the reader still answers: identity from
-`NeonAutoHubProducts`, stock from it and `oitm.stock_on_hand`, price from `oitm.sell_price_tzs`, each with
-`live: false`, its date and `liveError`. **Never quote a price with `live: false`**: the catalogue price was last
-set on 9 Aug 2026, and the stock copy stopped on 5 Dec 2026.
+When the link to MolasAutoHub is missing or failing, the reader still answers: identity and stock from
+`NeonAutoHubProducts` and `oitm.stock_on_hand`, with `live: false`, their date and `liveError`, and **no price**.
+The stock copy stopped on 5 Dec 2026.
+
+**`oitm.sell_price_tzs` is not a selling price and is never shown, anywhere.** An audit of 27 Sep 2026
+(inventory_management_tool `price_gate/MIDDLEWARE_SPEC.md`) found it holds **cost (PL01)** on invoice-created items
+(LR102252: 2,598,750) and PL02 on others; it was last set on 9 Aug 2026. The Odoo shop showed it until 10 Dec 2026.
+Prices come only from SAP's price lists (live, list 3 for retail).
 
 An item in SAP but not in the catalogue (about 1,200) still answers, with SAP details, live stock and price,
 and `status.note` "Not in the parts catalogue yet".
@@ -172,6 +176,7 @@ has stock (owner, 9 Dec 2026: items with stock are shown, with the note). 400 of
 ## 9. Not in the reader, on purpose
 
 - Cost and every price list but 3 and 5: Price Management only.
+- `oitm.sell_price_tzs`: holds cost on some items (section 4); never a price to show.
 - Demand figures (`demand.item_demand`, movement clock): their own pages.
 - Pricing overrides and review queues, audit tables, `*_backup*` and `vdb_backfill.bak_*` tables.
 - `oitm.specs_json`: everything in it is also in `oitm_specification` / `oitm_article_criteria`.
