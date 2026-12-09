@@ -19,6 +19,7 @@ SELECT catalogue.item_detail('LR100149', 'staff');   -- staff view (see 3)
 SELECT * FROM catalogue.item_stock_prices(ARRAY['LR100149','VAG12861']);   -- lists: stock and price only
 SELECT catalogue.item_equivalents('LR100149');       -- other brands' numbers, on demand (first 100)
 SELECT catalogue.item_equivalents('LR100149', 'FEBI BILSTEIN', '1752', 0, 50);  -- one brand, numbers containing 1752
+SELECT catalogue.item_equivalents('LR100149', NULL, NULL, 0, 100, true);        -- only brands SAP holds items for
 SELECT catalogue.item_picture(542);                   -- an item's main picture (the same as item_detail's)
 SELECT * FROM catalogue.shop_stock;                   -- live stock and retail price of every item with stock
 ```
@@ -95,7 +96,7 @@ enrichment jobs and the migrations in `migrations/`.
 | `show` | usable status, or stock on hand > 0 | live + catalogue |
 | `pictures.main`, `pictures.gallery` | section 7 | catalogue |
 | `oeNumbers` | `oitm.canonical_oem_number`, `oitm_cross_reference` (type `oem`), `oitm_extracted_oems` (class `oem`), the numbers in SAP's item name | catalogue + live |
-| `equivalentsTotal`, `equivalentBrands` (each brand and how many numbers) | `oitm_cross_reference` (type `iam_equivalent`): other brands' numbers. The numbers themselves are **on demand**: `catalogue.item_equivalents(key, brand, search, offset, limit)`, one row per number and brand (spacing and brand spellings folded), never the item's own article, its OE numbers or another make's item code | catalogue |
+| `equivalentsTotal`, `equivalentsStocked`, `equivalentBrands` (each brand, how many numbers, `stocked`) | `oitm_cross_reference` (type `iam_equivalent`): other brands' numbers. The numbers themselves are **on demand**: `catalogue.item_equivalents(key, brand, search, offset, limit)`, one row per number and brand (spacing and brand spellings folded), never the item's own article, its OE numbers or another make's item code | catalogue |
 | `supplierNumbers`, `kitContents` | `oitm_extracted_oems` (`supplier_part`; `kit_component`, `possible_kit_component`) | catalogue |
 | `specifications` | `oitm_specification`, then `oitm_article_criteria`, then the brand's own page (`neon_tantivy_scraped`) when neither has any. A name with the same value once; different values all kept ("Fitting Position: Front" and "…: Lower"); a name without a value is a yes/no fact (`value` null); "Inner Diameter [mm]" is "Inner Diameter" in mm; a combined value that only repeats the others ("Front; Lower" beside "Front" and "Lower") is left out | catalogue |
 | `vehicles` (first 300), `vehiclesTotal`, `vehiclesBorrowed` | `oitm_compatible_vehicle` + `tecdoc_vehicle`, `tecdoc_vehicle_model`, `tecdoc_manufacturer` | catalogue |
@@ -116,6 +117,18 @@ Prices come only from SAP's price lists (live, list 3 for retail).
 
 An item in SAP but not in the catalogue (about 1,200) still answers, with SAP details, live stock and price,
 and `status.note` "Not in the parts catalogue yet".
+
+### Which numbers are shown (owner decisions, 10 Dec 2026)
+
+- **OE numbers: only the makes we deal in**, the car makers of our SAP item groups (`catalogue.item_group`: BMW, MINI,
+  VAG (VW, Audi, Skoda, Seat, Cupra, Porsche), Mercedes-Benz (and Smart), Land Rover (and Jaguar, Rover), Ford, Volvo),
+  whatever the item's own group: a BMW item keeps a Land Rover or Ford OE number it shares, never a Nissan, Citroën or
+  Toyota one. A number with no maker recorded (from SAP's item name, the main OE number) is kept. On the test sample
+  this dropped 605 of 3,137 OE numbers, all of makes we do not deal in.
+- **Aftermarket numbers: all kept.** A brand SAP does not hold may still carry the number someone needs. The brands SAP
+  holds items for (`catalogue.our_brands()`, live from SAP) are marked `stocked` and come first; `equivalentsStocked`
+  counts their numbers, and `item_equivalents(…, p_stocked_only => true)` gives only them. Aftermarket rows carry a
+  brand, never a car make, so the make rule cannot apply to them.
 
 ### Other brands' numbers are on demand
 
