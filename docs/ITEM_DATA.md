@@ -17,6 +17,8 @@ SELECT catalogue.item_detail('oitm:542');            -- by catalogue row id (oit
 SELECT catalogue.item_detail('tecdoc:1234567');      -- by TecDoc article id: our item carrying that article
 SELECT catalogue.item_detail('LR100149', 'staff');   -- staff view (see 3)
 SELECT * FROM catalogue.item_stock_prices(ARRAY['LR100149','VAG12861']);   -- lists: stock and price only
+SELECT catalogue.item_equivalents('LR100149');       -- other brands' numbers, on demand (first 100)
+SELECT catalogue.item_equivalents('LR100149', 'FEBI BILSTEIN', '1752', 0, 50);  -- one brand, numbers containing 1752
 SELECT catalogue.item_picture(542);                   -- an item's main picture (the same as item_detail's)
 SELECT * FROM catalogue.shop_stock;                   -- live stock and retail price of every item with stock
 ```
@@ -63,7 +65,7 @@ that look like our codes (rule 2).
 
 | | public | staff |
 |---|---|---|
-| Retail price (SAP list 3) | yes | yes |
+| Retail price (SAP list 3, VAT inclusive) | yes | yes |
 | Sister-company price (list 5) | no | yes |
 | Cost (list 1) | **never** | **never** |
 | Stock total, available | yes | yes |
@@ -86,14 +88,14 @@ enrichment jobs and the migrations in `migrations/`.
 | `item.brand` | `catalogue.brand_of(SAP U_MdlTEST)` (section 5) | live |
 | `item.brandOriginal` | SAP `U_MdlTEST` as typed | live |
 | `stock.onHand / available / committed / onOrder`, `stock.warehouses` (staff) | MolasAutoHub `WarehouseInventory` | live |
-| `price.retail`, `price.sisterCompany` (staff), `price.currency` | MolasAutoHub `ItemPriceLists` lists 3 and 5; an empty currency means unpriced | live |
+| `price.retail` (VAT inclusive), `price.sisterCompany` (staff), `price.currency` | MolasAutoHub `ItemPriceLists` (one row per item code and SAP price list): list 3 is retail, list 5 the sister company; an empty currency means unpriced | live |
 | `catalogue.*` (product name, supplier, article, TecDoc id, EAN, weight, part group/component, kit) | `oitm` | catalogue |
 | `detailsFrom` | `oitm` against SAP (section 6) | catalogue |
 | `status` (lookup status, usable, note, physical check) | `oitm.lookup_status`, `oitm_physical_verification` | catalogue |
 | `show` | usable status, or stock on hand > 0 | live + catalogue |
 | `pictures.main`, `pictures.gallery` | section 7 | catalogue |
 | `oeNumbers` | `oitm.canonical_oem_number`, `oitm_cross_reference` (type `oem`), `oitm_extracted_oems` (class `oem`), the numbers in SAP's item name | catalogue + live |
-| `equivalents` (first 200), `equivalentsTotal` | `oitm_cross_reference` (type `iam_equivalent`): other brands' numbers | catalogue |
+| `equivalentsTotal`, `equivalentBrands` (each brand and how many numbers) | `oitm_cross_reference` (type `iam_equivalent`): other brands' numbers. The numbers themselves are **on demand**: `catalogue.item_equivalents(key, brand, search, offset, limit)`, one row per number and brand (spacing and brand spellings folded), never the item's own article, its OE numbers or another make's item code | catalogue |
 | `supplierNumbers`, `kitContents` | `oitm_extracted_oems` (`supplier_part`; `kit_component`, `possible_kit_component`) | catalogue |
 | `specifications` | `oitm_specification`, then `oitm_article_criteria`, then the brand's own page (`neon_tantivy_scraped`) when neither has any | catalogue |
 | `vehicles` (first 300), `vehiclesTotal`, `vehiclesBorrowed` | `oitm_compatible_vehicle` + `tecdoc_vehicle`, `tecdoc_vehicle_model`, `tecdoc_manufacturer` | catalogue |
@@ -114,6 +116,16 @@ Prices come only from SAP's price lists (live, list 3 for retail).
 
 An item in SAP but not in the catalogue (about 1,200) still answers, with SAP details, live stock and price,
 and `status.note` "Not in the parts catalogue yet".
+
+### Other brands' numbers are on demand
+
+An item can have hundreds of other brands' numbers (on 10 Dec 2026: half the items over 152, one in ten over
+1,115, the most 26,057, across up to 480 brands). They do not fit a window and are not sent with the details:
+`item_detail` gives the total and the count per brand, and an app shows them when the user asks ("Show the 96
+numbers"), one brand at a time or by a typed number, a page at a time (`catalogue.item_equivalents`, at most 500
+per call). Repeats of one number for one brand, written with and without spaces or under two spellings of the
+brand, were removed from the data on 10 Dec 2026 (`07_equivalents_cleanup.sql`), and both functions fold any that
+come back.
 
 ## 5. Brand
 
@@ -191,6 +203,7 @@ has stock (owner, 9 Dec 2026: items with stock are shown, with the note). 400 of
 | `04_item_detail.sql` | The reader, `item_stock_prices`, `item_picture`, and the `shop_stock` view (needs 03 first) |
 | `05_sap_brand_cleanup.py` | SAP spellings set to the brand list through the middleware (about 834 items) |
 | `06_compare.sql` | Read-only before/after check |
+| `07_equivalents_cleanup.sql` | One row per number and brand in other brands' numbers (about 51,000 repeats; backed up) |
 
 Every change wrote a before-image (`catalogue_backup.*`) and an audit row (`oitm_cleanup_audit`,
 `pass_name = 'item_detail_2026_12_10'`).
