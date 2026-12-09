@@ -26,6 +26,9 @@ Parts_Catalog database, `catalogue.item_detail(key)`, created by the migrations 
 [migrations/2026-12-10__item_detail](migrations/2026-12-10__item_detail/README.md). Its contract (every field,
 its source, how current it is, and the item-code rules for Land Rover) is **[docs/ITEM_DATA.md](docs/ITEM_DATA.md)**,
 the only document describing item data. Change the reader and that document together.
+How products map between Odoo, SAP and Neon (the item sync) is documented once, in Molas_Lubes
+[docs/product-item-sync-mapping.md](https://github.com/mlaseko/Molas_Lubes/blob/main/docs/product-item-sync-mapping.md);
+an older copy that lived here was removed on 10 Dec 2026.
 
 ## Prerequisites
 
