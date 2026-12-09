@@ -309,6 +309,7 @@ builder.Services.AddScoped<IAutohubPurchaseOrderRepository, AutohubPurchaseOrder
 builder.Services.AddScoped<IAutohubPurchaseOrderService, AutohubPurchaseOrderService>();
 builder.Services.AddScoped<ICatalogueCardRepairRepository, CatalogueCardRepairRepository>();      // one-time catalogue card repair
 builder.Services.AddScoped<ICatalogueCardRepairService, CatalogueCardRepairService>();
+builder.Services.AddScoped<ICatalogueImageRepository, CatalogueImageRepository>();          // public product pictures kept in Parts_Catalog
 builder.Services.AddScoped<SapOdooMiddleware.Controllers.AutohubActivityFilter>();       // records history after each change
 builder.Services.AddScoped<INeonBridgeService, NeonBridgeService>();
 builder.Services.AddScoped<IPartsItemProvisioningService, PartsItemProvisioningService>();

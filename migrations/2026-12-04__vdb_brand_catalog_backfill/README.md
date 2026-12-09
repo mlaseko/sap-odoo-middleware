@@ -74,3 +74,17 @@ are logged in `oitm_cleanup_audit` with `pass_name = 'vdb_backfill'`. New rows c
 - `fitment_source = 'brand_catalog'`;
 - cross-reference `source` in (`vikadpa_scrape`, `borsehung_scrape`);
 - `extracted_by = 'vdb_brand_catalog'`.
+
+## Pictures (added 2026-12-09)
+
+The brand pictures can't be linked to: the brands' S3 storage refuses other sites. The Tantivy service
+(on an office computer, behind ngrok) later collected them, matched to our items on brand + article number.
+So the pictures are kept in Parts_Catalog and the middleware serves them:
+
+| Script | What it does | Writes to |
+|---|---|---|
+| `tantivy_img.py` | For each in-scope item, reads the Tantivy record by SAP item code, requires the same brand + article, downloads the picture and checks it is a real image | `imgs/`, `data/tantivy_images.json` |
+| `load_images.py` | Runs `../2026-12-09__oitm_image_file.sql` and loads the pictures into `catalogue_media.oitm_image_file` (idempotent) | `catalogue_media.*` |
+| `apply_pictures.py` | Points `oitm.image_url` and `oitm_image` at `https://molas-api.app/autohub/catalogue-images/{id}.jpg`, with backup (`vdb_backfill.bak_image_oitm`, `bak_oitm_image`) and audit (`image_from_tantivy`). Run only once the middleware with `CatalogueImagesController` is deployed | `public.oitm`, `public.oitm_image` |
+
+491 of the 492 in-scope items have a picture (18.7 MB); MB100955 (Borsehung B1T028) has none.
