@@ -230,11 +230,22 @@ spec_all AS (  -- "Inner Diameter [mm]" is "Inner Diameter" in mm
          coalesce(nullif(btrim(unit), ''), substring(key FROM '\[([^]]*)\]\s*$')) AS unit, kind, source, prio, ord
     FROM (SELECT * FROM spec_rows UNION ALL SELECT * FROM spec_brand) s
 ),
+spec_parts AS (  -- every single value given for a name, to spot a combined row that only repeats them
+  SELECT DISTINCT lower(key) AS k, lower(btrim(part)) AS part
+    FROM spec_all, regexp_split_to_table(coalesce(value, ''), '\s*;\s*') AS part
+   WHERE coalesce(value, '') !~ ';' AND btrim(part) <> ''
+),
+spec_all2 AS (  -- "Front; Front Axle Left; Lower" adds nothing when each part is already a value of the same name
+  SELECT a.* FROM spec_all a
+   WHERE NOT (coalesce(a.value, '') ~ ';' AND NOT EXISTS (
+     SELECT 1 FROM regexp_split_to_table(a.value, '\s*;\s*') AS part
+      WHERE btrim(part) <> '' AND NOT EXISTS (SELECT 1 FROM spec_parts p WHERE p.k = lower(a.key) AND p.part = lower(btrim(part)))))
+),
 specs AS (  -- the same name with the same value once (the first source wins); different values are all kept.
             -- A name without a value is a yes/no fact ("reinforced version") and is kept, with value null.
   SELECT DISTINCT ON (lower(key), lower(regexp_replace(btrim(coalesce(value, '')), '\s+', ' ', 'g')))
          key, nullif(btrim(value), '') AS value, unit, kind, source, prio, ord
-    FROM spec_all
+    FROM spec_all2
    WHERE coalesce(key, '') <> ''
    ORDER BY lower(key), lower(regexp_replace(btrim(coalesce(value, '')), '\s+', ' ', 'g')), prio, ord
 ),
