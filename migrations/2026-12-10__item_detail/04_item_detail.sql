@@ -55,6 +55,35 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
     ELSE NULL END
 $$;
 
+-- An item's main picture: one order for every app (the reader's pictures.main, the Odoo shop's listings and part pages).
+--   1 the photo from the latest physical check  2 oitm.image_url  3 the item's gallery (oitm_image, in order)
+--   4 GERMAX items: Germax's picture for SAP's article number  5 the TecDoc picture of the catalogue article.
+-- PDFs are never pictures. Step 4 reads SAP's article from Parts_Catalog's copy (article numbers rarely change).
+CREATE OR REPLACE FUNCTION catalogue.item_picture(p_oitm_id integer) RETURNS text
+LANGUAGE sql STABLE AS $$
+  SELECT url FROM (
+    (SELECT pv.physical_photo_url AS url, 1 AS prio, 0 AS ord FROM public.oitm_physical_verification pv
+      WHERE pv.oitm_id = p_oitm_id AND pv.physical_photo_url ~* '^https?://'
+      ORDER BY coalesce(pv.checked_at, pv.snapshot_taken_at) DESC NULLS LAST, pv.id DESC LIMIT 1)
+    UNION ALL
+    SELECT o.image_url, 2, 0 FROM public.oitm o WHERE o.id = p_oitm_id
+    UNION ALL
+    SELECT i.url, 3, coalesce(i.sort_order, 0) FROM public.oitm_image i WHERE i.oitm_id = p_oitm_id
+    UNION ALL
+    (SELECT g.image_url, 4, 0 FROM public.oitm o
+       JOIN public."NeonAutoHubProducts" h ON h."ItemCode" = o.item_code
+       JOIN public.neon_germax_products g ON catalogue.norm_no(g.germax_article_number) = catalogue.norm_no(h."U_Article_No")
+      WHERE o.id = p_oitm_id AND o.original_brand_normalized = 'GERMAX' AND coalesce(g.image_url, '') <> ''
+        AND catalogue.norm_no(h."U_Article_No") IS DISTINCT FROM catalogue.norm_no(o.item_code)
+      ORDER BY (g.item_code = o.item_code) DESC, g.item_code LIMIT 1)
+    UNION ALL
+    (SELECT ta.image_url, 5, 0 FROM public.oitm o JOIN public.tecdoc_article ta ON ta.tecdoc_article_id = o.tecdoc_article_id
+      WHERE o.id = p_oitm_id LIMIT 1)
+  ) x
+  WHERE url ~* '^https?://' AND url !~* '\.pdf($|\?)'
+  ORDER BY prio, ord LIMIT 1
+$$;
+
 -- Everything the catalogue knows about one catalogue row. p_sap carries the item's SAP identity
 -- (itemCode, article, nameSap, brand), read by item_detail, live or from the copy.
 CREATE OR REPLACE FUNCTION catalogue.item_facts(p_oitm_id integer, p_sap jsonb) RETURNS jsonb
@@ -254,7 +283,9 @@ SELECT jsonb_build_object(
                'physicalCheck', (SELECT jsonb_build_object('checkedAt', checked_at, 'checkedBy', checked_by, 'verdict', verdict_overall,
                                    'state', verification_state, 'batch', batch_name) FROM pv)) FROM o),
   'pictures', jsonb_build_object(
-      'main', (SELECT j FROM pics_shaped ORDER BY prio, ord LIMIT 1),
+      -- the same main picture every app shows (catalogue.item_picture), else the first of the gallery
+      'main', coalesce((SELECT j FROM pics_shaped WHERE url = catalogue.item_picture(p_oitm_id) LIMIT 1),
+                       (SELECT j FROM pics_shaped ORDER BY prio, ord LIMIT 1)),
       'gallery', coalesce((SELECT jsonb_agg(j ORDER BY prio, ord) FROM pics_shaped), '[]'::jsonb)),
   'oeNumbers', coalesce((SELECT jsonb_agg(jsonb_build_object('number', number, 'maker', maker, 'source', source,
                    'alsoOurItemCode', CASE WHEN role = 'ours_lr' THEN (SELECT jsonb_build_object('itemCode', l.item_code, 'description', l.description) FROM lr_label l WHERE l.n = oe.n LIMIT 1) END)
@@ -443,12 +474,34 @@ BEGIN
 END
 $$;
 
+-- Live stock and retail price for every item with stock, for lists that filter or sort on them (the Odoo shop's
+-- "in stock, ready to sell" rule). Read through the link (03); the view runs with its owner's rights, so apps
+-- need no rights on autohub_live. Created only once the link exists: run 03 before this file.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'autohub_live' AND table_name = 'WarehouseInventory') THEN
+    EXECUTE $v$
+      CREATE OR REPLACE VIEW catalogue.shop_stock AS
+      SELECT s.item_code, s.on_hand, s.available, p.retail, greatest(s.as_of, p.as_of) AS as_of
+        FROM (SELECT upper(btrim(w."ItemCode")) AS item_code, sum(w."OnHand")::numeric AS on_hand,
+                     sum(w."AvailableToSell")::numeric AS available, max(w."LastUpdated")::timestamptz AS as_of
+                FROM autohub_live."WarehouseInventory" w GROUP BY 1 HAVING sum(w."OnHand") > 0) s
+        LEFT JOIN (SELECT upper(btrim(l."ItemCode")) AS item_code, max(l."Price")::numeric AS retail, max(l."LastUpdatedUtc")::timestamptz AS as_of
+                     FROM autohub_live."ItemPriceLists" l
+                    WHERE l."PriceListNum" = 3 AND coalesce(l."Currency", '') <> '' GROUP BY 1) p ON p.item_code = s.item_code
+    $v$;
+    EXECUTE 'GRANT SELECT ON catalogue.shop_stock TO PUBLIC';
+  ELSE
+    RAISE NOTICE 'autohub_live is not linked yet (03_autohub_link.sql): catalogue.shop_stock not created';
+  END IF;
+END $$;
+
 -- Item codes are looked up in capitals (the existing unique index is on item_code as typed)
 CREATE INDEX IF NOT EXISTS ix_oitm_item_code_upper ON public.oitm (upper(item_code));
 
 GRANT USAGE ON SCHEMA catalogue TO PUBLIC;
 GRANT EXECUTE ON FUNCTION catalogue.norm_no(text), catalogue.picture_source(text), catalogue.status_usable(text), catalogue.status_note(text),
-  catalogue.item_detail(text, text), catalogue.item_stock_prices(text[], text) TO PUBLIC;
+  catalogue.item_picture(integer), catalogue.item_detail(text, text), catalogue.item_stock_prices(text[], text) TO PUBLIC;
 -- item_facts reads tables directly; it is called through item_detail (SECURITY DEFINER), not by apps.
 REVOKE ALL ON FUNCTION catalogue.item_facts(integer, jsonb) FROM PUBLIC;
 

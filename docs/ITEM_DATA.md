@@ -17,7 +17,12 @@ SELECT catalogue.item_detail('oitm:542');            -- by catalogue row id (oit
 SELECT catalogue.item_detail('tecdoc:1234567');      -- by TecDoc article id: our item carrying that article
 SELECT catalogue.item_detail('LR100149', 'staff');   -- staff view (see 3)
 SELECT * FROM catalogue.item_stock_prices(ARRAY['LR100149','VAG12861']);   -- lists: stock and price only
+SELECT catalogue.item_picture(542);                   -- an item's main picture (the same as item_detail's)
+SELECT * FROM catalogue.shop_stock;                   -- live stock and retail price of every item with stock
 ```
+
+Lists (shop listings, search results) use `item_stock_prices` or `shop_stock` for stock and price, and
+`item_picture` for the picture, so a list and the item's details never disagree.
 
 | App | Where | Audience |
 |---|---|---|
@@ -139,7 +144,8 @@ Counts on 10 Dec 2026: 1,703 items use an OE number as SAP article; 2,590 borrow
 
 ## 7. Pictures
 
-`pictures.main` is the first of, in this order; `pictures.gallery` lists them all, each with its `source`:
+`pictures.main` is `catalogue.item_picture(oitm_id)`, the first of, in this order (lists use the same function);
+`pictures.gallery` lists them all, each with its `source`:
 
 1. `physical_check`: the photo taken at a physical check (`oitm_physical_verification.physical_photo_url`).
 2. `oitm.image_url`.
@@ -177,7 +183,7 @@ has stock (owner, 9 Dec 2026: items with stock are shown, with the note). 400 of
 | `01_brands.sql` | Brand list and `brand_of`; normalised brand on every item; VAG10079 retired (unused) |
 | `02_pictures.sql` | GERMAX items get Germax's own picture by article number (about 870 items); OE items by OE number; 7 other-brand items get the equivalent Germax picture; LR100120's wrong picture removed; 14 PDF links cleared |
 | `03_autohub_link.sql` | The live link to MolasAutoHub (`autohub_live`) |
-| `04_item_detail.sql` | The reader |
+| `04_item_detail.sql` | The reader, `item_stock_prices`, `item_picture`, and the `shop_stock` view (needs 03 first) |
 | `05_sap_brand_cleanup.py` | SAP spellings set to the brand list through the middleware (about 834 items) |
 | `06_compare.sql` | Read-only before/after check |
 
