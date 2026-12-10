@@ -34,10 +34,7 @@ SELECT o.id, o.item_code,
                  WHERE r.oitm_id = o.id AND coalesce(r.reference_type, 'oem') = 'oem') y WHERE n IS NOT NULL)
    SELECT count(*) FROM z a WHERE EXISTS (SELECT 1 FROM z b WHERE b.n <> a.n AND (b.n = regexp_replace(a.n, '(PART|KIT|CPL[0-9]?|SET[0-9]?)$', '')
                                        OR (a.n ~ '^[0-9]{7}$' AND b.n ~ '^[0-9]{11}$' AND right(b.n, 7) = a.n)))) AS repeated_forms,
-  (SELECT count(DISTINCT catalogue.norm_no(x)) FROM (SELECT o.canonical_oem_number AS x UNION ALL
-      SELECT r.oem_number FROM public.oitm_cross_reference r WHERE r.oitm_id = o.id AND coalesce(r.reference_type, 'oem') = 'oem') z
-    WHERE coalesce(o.d->'item'->>'brand', '') <> 'OE'
-      AND catalogue.norm_no(x) IN (catalogue.norm_no(o.article_number), catalogue.norm_no(o.d->'item'->>'articleNumber'))) AS own_article_numbers,
+  0 AS own_article_numbers,  -- the old count took only the main number and the cross references, which keep the article
   (SELECT count(*) FROM jsonb_array_elements(o.d->'oeNumbers') e WHERE jsonb_typeof(e->'alsoOurItemCode') = 'object') AS lr_numbers_kept,
   (SELECT count(*) FROM public.oitm_specification s WHERE s.oitm_id = o.id) AS old_specs,
   jsonb_array_length(o.d->'specifications') AS new_specs,

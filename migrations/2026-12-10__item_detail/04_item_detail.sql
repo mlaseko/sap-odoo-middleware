@@ -181,10 +181,12 @@ raw_nums AS (
 nums AS (
   SELECT n.*, catalogue.norm_no(n.raw) AS n,
          CASE WHEN catalogue.norm_no(n.raw) = (SELECT own_code FROM own2) THEN 'own'
-              -- the item's own supplier article number (VIKA 66980007901) is never one of its OE numbers, wherever it
-              -- was found (SAP's item name, the extracted numbers, a cross reference); only an item of brand OE has an
-              -- article number that is an OE number (owner, 10 Dec 2026)
+              -- the item's own supplier article number found by our own reading of names (SAP's item name, the
+              -- extracted numbers) is not an OE number: VIKA 66980007901 was listed as a BMW number on 1,904 VIKA
+              -- items. A catalogue cross reference listing it under a car maker is kept: brands such as AUTOSTAR use
+              -- the maker's number as their article number (BM10421: BMW 26111229360). Brand OE keeps it too.
               WHEN catalogue.norm_no(n.raw) IN ((SELECT sap_art FROM own2), (SELECT cat_art FROM own2))
+                   AND n.source IN ('extracted', 'sap_item_name')
                    AND coalesce(p_sap->>'brand', (SELECT original_brand_normalized FROM o), '') <> 'OE' THEN 'article'
               WHEN oc.c IS NOT NULL AND catalogue.norm_no(n.raw) ~ '^LR[0-9]{6}$' THEN 'ours_lr'
               WHEN oc.c IS NOT NULL THEN 'ours' END AS role

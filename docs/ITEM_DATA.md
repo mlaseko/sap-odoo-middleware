@@ -134,10 +134,11 @@ and `status.note` "Not in the parts catalogue yet".
   795 numbers of 73 makers, shows 12 BMW numbers and one each of VW, Audi, Porsche, Ford, Mercedes-Benz, Seat,
   Jaguar, Skoda, Rover, Land Rover and Ford USA. Before this rule (10 Dec 2026, owner) it showed 25 Audi numbers,
   because makers were taken in alphabetical order.
-- **The item's own supplier article number is never an OE number**, wherever it was found (SAP's item name, the
-  extracted numbers, a cross reference): VAG10575 listed VIKA's `66980007901` as a BMW OE number. About 1,900 VIKA
-  items and 200 others had this. Only an item of brand `OE` has an article number that is an OE number
-  (`articleIsOeNumber`).
+- **The item's own supplier article number is not an OE number when only our own reading of names found it**
+  (SAP's item name, the extracted numbers): VAG10575 listed VIKA's `66980007901` as a BMW OE number, and 1,904 VIKA
+  items had the same. A catalogue cross reference that lists the article number under a car maker is kept: brands
+  such as AUTOSTAR use the maker's number as their article number (BM10421: BMW `26111229360`). An item of brand `OE`
+  keeps its article number as an OE number (`articleIsOeNumber`).
 - **The maker's format only orders, never hides.** Cross references labelled with a maker also hold suppliers'
   numbers (BM10855: `08.42.024`, `10-RS-0005`, `17SKV444` marked BMW, from source `articles-oem-backfill`). Formats
   are defined only where a make's numbers are regular: BMW/MINI (11 digits or 5+letter+5; the 7-digit short form
