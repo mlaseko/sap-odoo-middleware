@@ -126,9 +126,19 @@ and `status.note` "Not in the parts catalogue yet".
   the item's own group: a BMW item keeps a Land Rover or Ford OE number it shares, never a Nissan, Citroën or Toyota
   one. A number with no maker recorded (SAP's item name, the main OE number) is kept. On the test sample this dropped
   605 of 3,137 OE numbers, all of makes we do not deal in.
-- **At most 25**, best first: the main OE number, then the makers' numbers from the catalogue (maker known first), the
-  extracted ones, SAP's item name. `oeNumbersTotal` says how many there are; show "25 of N" when it is more. On the
-  test sample half the items had 4 or fewer, nine in ten 11 or fewer, and 7 of 432 more than 25 (the most 214).
+- **At most 25**, best first: numbers in their maker's own format first (`catalogue.oe_format_rank`), then the main
+  OE number, the makers' numbers from the catalogue (maker known first), the extracted ones, SAP's item name.
+  `oeNumbersTotal` says how many there are; show "25 of N" when it is more. On the test sample half the items had 4
+  or fewer, nine in ten 11 or fewer, and 7 of 432 more than 25 (the most 214).
+- **The maker's format only orders, never hides.** Cross references labelled with a maker also hold suppliers'
+  numbers (BM10855: `08.42.024`, `10-RS-0005`, `17SKV444` marked BMW, from source `articles-oem-backfill`). Formats
+  are defined only where a make's numbers are regular: BMW/MINI (11 digits or 5+letter+5; the 7-digit short form
+  next), Mercedes-Benz (A + 10 digits and a suffix, N standard parts), VAG/Porsche (3+3+3 with index letters, N, G/B/D
+  fluids, Porsche 11 digits). Other makes, and numbers with no maker, count as in format. A strict filter was not used:
+  it would also have dropped genuine numbers (BMW `11515A05704`, Porsche `955 606 275 05`, Mercedes `N000000003905`).
+- **A number already listed in another form is not listed again** (and not counted): with `part`, `kit`, `cpl` or
+  `set` added (`37140141444part`), or BMW's 7-digit short form of an 11-digit number listed (`0141444` of
+  `37140141444`).
 
 ## 5. Brand
 

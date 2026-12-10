@@ -29,6 +29,25 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
   SELECT NULLIF(upper(regexp_replace(regexp_replace(btrim(coalesce(p, '')), '\+$', ''), '[^A-Za-z0-9]', '', 'g')), '')
 $$;
 
+-- How well a number fits its maker's OE number format: 0 the maker's full format (or a make, or no maker, with no
+-- format defined here), 1 a short form (BMW's 7-digit form, the last 7 of the 11), 2 not the maker's format. Only used
+-- to ORDER the OE numbers, never to hide one: cross references labelled with a maker also hold suppliers' numbers
+-- (BM10855: '08.42.024', '10-RS-0005' and '17SKV444' marked BMW), and the 25 shown should be the maker's own.
+-- Formats only for the makes whose numbers are regular: BMW/MINI (11 digits, the newer 5+letter+5), Mercedes-Benz
+-- (A + 10 digits and a suffix, N standard parts), VAG/Porsche (3+3+3 with index letters, N, G/B/D fluids,
+-- Porsche 11 digits). (owner, 10 Dec 2026)
+CREATE OR REPLACE FUNCTION catalogue.oe_format_rank(p_maker text, p_number text) RETURNS integer
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT CASE
+    WHEN m IN ('BMW', 'MINI') THEN CASE WHEN n ~ '^([0-9]{11}|[0-9]{5}[A-Z][0-9A-Z]{5})$' THEN 0 WHEN n ~ '^[0-9]{7}$' THEN 1 ELSE 2 END
+    WHEN m LIKE 'MERCEDES%' OR m IN ('MB', 'SMART', 'DAIMLER')
+      THEN CASE WHEN n ~ '^(A?[0-9]{10}([0-9]{2}|[0-9]{4}|S[0-9])?|N[0-9]{9,13})$' THEN 0 ELSE 2 END
+    WHEN m IN ('VAG', 'VW', 'VOLKSWAGEN', 'AUDI', 'SKODA', 'SEAT', 'CUPRA', 'PORSCHE')
+      THEN CASE WHEN n ~ '^([0-9A-Z]{3}[0-9]{6}[A-Z]{0,3}|N[0-9]{6,10}[0-9A-Z]{0,2}|[GBD][0-9]{3}[0-9A-Z]{3,8}|[0-9]{11})$' THEN 0 ELSE 2 END
+    ELSE 0 END
+  FROM (SELECT upper(regexp_replace(coalesce(p_maker, ''), '[^A-Za-z]', '', 'g')) AS m, catalogue.norm_no(p_number) AS n) x
+$$;
+
 -- Where a picture address comes from, by its host.
 CREATE OR REPLACE FUNCTION catalogue.picture_source(p_url text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
@@ -176,9 +195,16 @@ shown AS (
      -- OE numbers of a make we do not deal in (Nissan, Citroën…) are dropped; a number with no maker is kept
      AND NOT (kind = 'oem' AND coalesce(btrim(maker), '') <> '' AND NOT catalogue.maker_is_ours(maker))
 ),
-oe AS (
+oe_all AS (
   SELECT DISTINCT ON (n) n, btrim(regexp_replace(raw, '\+$', '')) AS number, replace(maker, '_', ' ') AS maker, source, prio, role
     FROM shown WHERE kind = 'oem' ORDER BY n, prio, (maker IS NULL)
+),
+-- A number already listed in another form is not listed again: with 'part', 'kit', 'cpl' or 'set' added, or BMW's
+-- 7-digit short form of an 11-digit number listed (0141444 of 37140141444).
+oe AS (
+  SELECT a.*, catalogue.oe_format_rank(a.maker, a.number) AS fmt FROM oe_all a
+   WHERE NOT EXISTS (SELECT 1 FROM oe_all b WHERE b.n <> a.n AND b.n = regexp_replace(a.n, '(PART|KIT|CPL[0-9]?|SET[0-9]?)$', ''))
+     AND NOT (a.n ~ '^[0-9]{7}$' AND EXISTS (SELECT 1 FROM oe_all b WHERE b.n ~ '^[0-9]{11}$' AND right(b.n, 7) = a.n))
 ),
 kit AS (SELECT DISTINCT ON (n) n, raw AS number, maker FROM shown WHERE kind = 'kit' ORDER BY n),
 lr_label AS (
@@ -337,13 +363,14 @@ SELECT jsonb_build_object(
       'main', coalesce((SELECT j FROM pics_shaped WHERE url = catalogue.item_picture(p_oitm_id) LIMIT 1),
                        (SELECT j FROM pics_shaped ORDER BY prio, ord LIMIT 1)),
       'gallery', coalesce((SELECT jsonb_agg(j ORDER BY prio, ord) FROM pics_shaped), '[]'::jsonb)),
-  -- The cross-reference OE numbers, at most 25 (owner, 10 Dec 2026): the main number, then the makers' numbers from the
-  -- catalogue, the extracted ones and SAP's item name; `oeNumbersTotal` says how many there are in all.
+  -- The cross-reference OE numbers, at most 25 (owner, 10 Dec 2026): those in their maker's format first (oe_format_rank),
+  -- then the main number, the makers' numbers from the catalogue, the extracted ones and SAP's item name;
+  -- `oeNumbersTotal` says how many there are in all.
   'oeNumbers', coalesce((SELECT jsonb_agg(x.j ORDER BY x.rn) FROM (
-                   SELECT row_number() OVER (ORDER BY prio, (maker IS NULL), maker, number) AS rn,
+                   SELECT row_number() OVER (ORDER BY fmt, prio, (maker IS NULL), maker, number) AS rn,
                           jsonb_build_object('number', number, 'maker', maker, 'source', source,
                    'alsoOurItemCode', CASE WHEN role = 'ours_lr' THEN (SELECT jsonb_build_object('itemCode', l.item_code, 'description', l.description) FROM lr_label l WHERE l.n = oe.n LIMIT 1) END) AS j
-                     FROM oe ORDER BY prio, (maker IS NULL), maker, number LIMIT 25) x), '[]'::jsonb),
+                     FROM oe ORDER BY fmt, prio, (maker IS NULL), maker, number LIMIT 25) x), '[]'::jsonb),
   'oeNumbersTotal', (SELECT count(*) FROM oe),
   'kitContents', coalesce((SELECT jsonb_agg(jsonb_build_object('number', number, 'maker', maker) ORDER BY number) FROM kit), '[]'::jsonb),
   'specifications', coalesce((SELECT jsonb_agg(jsonb_build_object('key', btrim(key), 'value', value, 'unit', nullif(btrim(unit), ''),
@@ -558,7 +585,7 @@ END $$;
 CREATE INDEX IF NOT EXISTS ix_oitm_item_code_upper ON public.oitm (upper(item_code));
 
 GRANT USAGE ON SCHEMA catalogue TO PUBLIC;
-GRANT EXECUTE ON FUNCTION catalogue.norm_no(text), catalogue.picture_source(text), catalogue.status_usable(text), catalogue.status_note(text),
+GRANT EXECUTE ON FUNCTION catalogue.norm_no(text), catalogue.oe_format_rank(text, text), catalogue.picture_source(text), catalogue.status_usable(text), catalogue.status_note(text),
   catalogue.item_picture(integer), catalogue.item_detail(text, text), catalogue.item_stock_prices(text[], text),
   catalogue.item_group_of(text), catalogue.maker_is_ours(text) TO PUBLIC;
 -- item_facts reads tables directly; it is called through item_detail (SECURITY DEFINER), not by apps.
