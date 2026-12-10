@@ -19,6 +19,17 @@ ASP.NET Core Web API middleware that integrates **Odoo** and **SAP Business One*
 | Landed costs on the container's GRPO (purchases Phase 4) | Odoo (control centre job) → SAP B1 | `POST /api/landed-costs` (`LandedCostsService`, idempotent on `U_OdooShipmentId`) |
 | Month-end figures: supplier balances, GRNI, perpetual inventory value, landed cost credits (purchases Phase 5) | SAP B1 → Odoo (control centre month-end record) | `GET /api/month-end/{supplier-balances,grni,inventory-valuation,landed-cost-credits}` (read-only SQL) |
 
+## Item data (Parts_Catalog)
+
+Item details for every app (Sales App, Data-Sync-Hub, the Odoo website shop) come from one reader in the
+Parts_Catalog database, `catalogue.item_detail(key)`, created by the migrations in
+[migrations/2026-12-10__item_detail](migrations/2026-12-10__item_detail/README.md). Its contract (every field,
+its source, how current it is, and the item-code rules for Land Rover) is **[docs/ITEM_DATA.md](docs/ITEM_DATA.md)**,
+the only document describing item data. Change the reader and that document together.
+How products map between Odoo, SAP and Neon (the item sync) is documented once, in Molas_Lubes
+[docs/product-item-sync-mapping.md](https://github.com/mlaseko/Molas_Lubes/blob/main/docs/product-item-sync-mapping.md);
+an older copy that lived here was removed on 10 Dec 2026.
+
 ## Prerequisites
 
 - **.NET 8 SDK** (or later)
