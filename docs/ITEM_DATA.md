@@ -17,9 +17,6 @@ SELECT catalogue.item_detail('oitm:542');            -- by catalogue row id (oit
 SELECT catalogue.item_detail('tecdoc:1234567');      -- by TecDoc article id: our item carrying that article
 SELECT catalogue.item_detail('LR100149', 'staff');   -- staff view (see 3)
 SELECT * FROM catalogue.item_stock_prices(ARRAY['LR100149','VAG12861']);   -- lists: stock and price only
-SELECT catalogue.item_equivalents('LR100149');       -- other brands' numbers, on demand (first 100)
-SELECT catalogue.item_equivalents('LR100149', 'FEBI BILSTEIN', '1752', 0, 50);  -- one brand, numbers containing 1752
-SELECT catalogue.item_equivalents('LR100149', NULL, NULL, 0, 100, true);        -- only brands SAP holds items for
 SELECT catalogue.item_picture(542);                   -- an item's main picture (the same as item_detail's)
 SELECT * FROM catalogue.shop_stock;                   -- live stock and retail price of every item with stock
 ```
@@ -95,9 +92,8 @@ enrichment jobs and the migrations in `migrations/`.
 | `status` (lookup status, usable, note, physical check) | `oitm.lookup_status`, `oitm_physical_verification` | catalogue |
 | `show` | usable status, or stock on hand > 0 | live + catalogue |
 | `pictures.main`, `pictures.gallery` | section 7 | catalogue |
-| `oeNumbers` | `oitm.canonical_oem_number`, `oitm_cross_reference` (type `oem`), `oitm_extracted_oems` (class `oem`), the numbers in SAP's item name | catalogue + live |
-| `equivalentsTotal`, `equivalentsStocked`, `equivalentBrands` (each brand, how many numbers, `stocked`) | `oitm_cross_reference` (type `iam_equivalent`): other brands' numbers. The numbers themselves are **on demand**: `catalogue.item_equivalents(key, brand, search, offset, limit)`, one row per number and brand (spacing and brand spellings folded), never the item's own article, its OE numbers or another make's item code | catalogue |
-| `supplierNumbers`, `kitContents` | `oitm_extracted_oems` (`supplier_part`; `kit_component`, `possible_kit_component`) | catalogue |
+| `oeNumbers` (at most 25), `oeNumbersTotal` | `oitm.canonical_oem_number`, `oitm_cross_reference` (type `oem`), `oitm_extracted_oems` (class `oem`), the numbers in SAP's item name | catalogue + live |
+| `kitContents` | `oitm_extracted_oems` (`kit_component`, `possible_kit_component`) | catalogue |
 | `specifications` | `oitm_specification`, then `oitm_article_criteria`, then the brand's own page (`neon_tantivy_scraped`) when neither has any. A name with the same value once; different values all kept ("Fitting Position: Front" and "…: Lower"); a name without a value is a yes/no fact (`value` null); "Inner Diameter [mm]" is "Inner Diameter" in mm; a combined value that only repeats the others ("Front; Lower" beside "Front" and "Lower") is left out | catalogue |
 | `vehicles` (first 300), `vehiclesTotal`, `vehiclesBorrowed` | `oitm_compatible_vehicle` + `tecdoc_vehicle`, `tecdoc_vehicle_model`, `tecdoc_manufacturer` | catalogue |
 | `fitText` | Germax `fit_for_auto`, brand page applications: only when there are no vehicle links | catalogue |
@@ -120,25 +116,19 @@ and `status.note` "Not in the parts catalogue yet".
 
 ### Which numbers are shown (owner decisions, 10 Dec 2026)
 
-- **OE numbers: only the makes we deal in**, the car makers of our SAP item groups (`catalogue.item_group`: BMW, MINI,
-  VAG (VW, Audi, Skoda, Seat, Cupra, Porsche), Mercedes-Benz (and Smart), Land Rover (and Jaguar, Rover), Ford, Volvo),
-  whatever the item's own group: a BMW item keeps a Land Rover or Ford OE number it shares, never a Nissan, Citroën or
-  Toyota one. A number with no maker recorded (from SAP's item name, the main OE number) is kept. On the test sample
-  this dropped 605 of 3,137 OE numbers, all of makes we do not deal in.
-- **Aftermarket numbers: all kept.** A brand SAP does not hold may still carry the number someone needs. The brands SAP
-  holds items for (`catalogue.our_brands()`, live from SAP) are marked `stocked` and come first; `equivalentsStocked`
-  counts their numbers, and `item_equivalents(…, p_stocked_only => true)` gives only them. Aftermarket rows carry a
-  brand, never a car make, so the make rule cannot apply to them.
-
-### Other brands' numbers are on demand
-
-An item can have hundreds of other brands' numbers (on 10 Dec 2026: half the items over 152, one in ten over
-1,115, the most 26,057, across up to 480 brands). They do not fit a window and are not sent with the details:
-`item_detail` gives the total and the count per brand, and an app shows them when the user asks ("Show the 96
-numbers"), one brand at a time or by a typed number, a page at a time (`catalogue.item_equivalents`, at most 500
-per call). Repeats of one number for one brand, written with and without spaces or under two spellings of the
-brand, were removed from the data on 10 Dec 2026 (`07_equivalents_cleanup.sql`), and both functions fold any that
-come back.
+- **Only the cross-reference OE numbers** (the car makers' numbers an item carries: `oitm.canonical_oem_number`,
+  `oitm_cross_reference` rows of type `oem`, `oitm_extracted_oems` class `oem`, the numbers in SAP's item name).
+  **Suppliers' article numbers are not shown**: neither other brands' numbers (`oitm_cross_reference` rows of type
+  `iam_equivalent`, e.g. FEBI 175233) nor supplier part numbers (`oitm_extracted_oems` class `supplier_part`). They
+  stay in the catalogue for matching and search, not for display.
+- **Only the makes we deal in**, the car makers of our SAP item groups (`catalogue.item_group`: BMW, MINI, VAG (VW,
+  Audi, Skoda, Seat, Cupra, Porsche), Mercedes-Benz (and Smart), Land Rover (and Jaguar, Rover), Ford, Volvo), whatever
+  the item's own group: a BMW item keeps a Land Rover or Ford OE number it shares, never a Nissan, Citroën or Toyota
+  one. A number with no maker recorded (SAP's item name, the main OE number) is kept. On the test sample this dropped
+  605 of 3,137 OE numbers, all of makes we do not deal in.
+- **At most 25**, best first: the main OE number, then the makers' numbers from the catalogue (maker known first), the
+  extracted ones, SAP's item name. `oeNumbersTotal` says how many there are; show "25 of N" when it is more. On the
+  test sample half the items had 4 or fewer, nine in ten 11 or fewer, and 7 of 432 more than 25 (the most 214).
 
 ## 5. Brand
 
@@ -216,7 +206,6 @@ has stock (owner, 9 Dec 2026: items with stock are shown, with the note). 400 of
 | `04_item_detail.sql` | The reader, `item_stock_prices`, `item_picture`, and the `shop_stock` view (needs 03 first) |
 | `05_sap_brand_cleanup.py` | SAP spellings set to the brand list through the middleware (about 834 items) |
 | `06_compare.sql` | Read-only before/after check |
-| `07_equivalents_cleanup.sql` | One row per number and brand in other brands' numbers (about 51,000 repeats; backed up) |
 
 Every change wrote a before-image (`catalogue_backup.*`) and an audit row (`oitm_cleanup_audit`,
 `pass_name = 'item_detail_2026_12_10'`).

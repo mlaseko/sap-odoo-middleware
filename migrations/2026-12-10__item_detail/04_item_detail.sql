@@ -57,10 +57,10 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
 $$;
 
 -- SAP item groups and their car makers: the makes we deal in (owner decision, 10 Dec 2026). Any item shows only the
--- OE numbers of these makes, whatever its own group (a BMW item keeps a Land Rover or Ford OE number it shares, never a
--- Nissan one). Aftermarket numbers are all kept (a brand SAP does not hold may still carry the number needed); the
--- brands SAP holds items for are marked and come first. Makers are matched on letters and digits from the start
--- ("FORDUSA" is FORD, "MERCEDESBENZ" MERCEDES). Change the list here, never in app code.
+-- OE (cross-reference) numbers of these makes, whatever its own group (a BMW item keeps a Land Rover or Ford OE number
+-- it shares, never a Nissan one), at most 25. Suppliers' article numbers (other brands' numbers) are not shown.
+-- Makers are matched on letters and digits from the start ("FORDUSA" is FORD, "MERCEDESBENZ" MERCEDES).
+-- Change the list here, never in app code.
 CREATE TABLE IF NOT EXISTS catalogue.item_group (
     prefix     text PRIMARY KEY,          -- the item code's prefix: BM10679 -> BM
     sap_group  integer,                   -- SAP item group (OITB)
@@ -93,23 +93,6 @@ LANGUAGE sql STABLE AS $$
                   WHERE upper(regexp_replace(coalesce(p_maker, ''), '[^A-Za-z0-9]', '', 'g')) LIKE mk || '%')
 $$;
 
--- The brands SAP holds items for (the brand list's spelling), read live from SAP, else from the copy.
-CREATE OR REPLACE FUNCTION catalogue.our_brands() RETURNS text[]
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $f$
-DECLARE v text[];
-BEGIN
-  BEGIN
-    SELECT array_agg(DISTINCT catalogue.brand_of(b)) INTO v
-      FROM (SELECT DISTINCT p."U_MdlTEST" AS b FROM autohub_live."Products" p) x WHERE coalesce(btrim(b), '') <> '';
-  EXCEPTION WHEN OTHERS THEN v := NULL;
-  END;
-  IF v IS NULL THEN
-    SELECT array_agg(DISTINCT catalogue.brand_of(b)) INTO v
-      FROM (SELECT DISTINCT h."U_MdlTEST" AS b FROM public."NeonAutoHubProducts" h) x WHERE coalesce(btrim(b), '') <> '';
-  END IF;
-  RETURN coalesce(v, '{}');
-END
-$f$;
 
 -- An item's main picture: one order for every app (the reader's pictures.main, the Odoo shop's listings and part pages).
 --   1 the photo from the latest physical check  2 oitm.image_url  3 the item's gallery (oitm_image, in order)
@@ -146,7 +129,6 @@ CREATE OR REPLACE FUNCTION catalogue.item_facts(p_oitm_id integer, p_sap jsonb) 
 LANGUAGE sql STABLE AS $$
 WITH
 o AS (SELECT * FROM public.oitm WHERE id = p_oitm_id),
-ours AS (SELECT catalogue.our_brands() AS brands),
 own AS (
   SELECT catalogue.norm_no(coalesce(p_sap->>'itemCode', (SELECT item_code FROM o))) AS own_code,
          catalogue.norm_no(p_sap->>'article') AS sap_art,
@@ -198,16 +180,6 @@ oe AS (
   SELECT DISTINCT ON (n) n, btrim(regexp_replace(raw, '\+$', '')) AS number, replace(maker, '_', ' ') AS maker, source, prio, role
     FROM shown WHERE kind = 'oem' ORDER BY n, prio, (maker IS NULL)
 ),
-eq_brands AS (SELECT m, catalogue.brand_of(m) AS brand FROM (SELECT DISTINCT maker AS m FROM shown WHERE kind = 'equivalent') d),
-eq AS (  -- one row per number and brand, whatever the spacing or the brand's spelling
-  SELECT DISTINCT ON (s.n, coalesce(b.brand, '')) s.n, b.brand
-    FROM shown s LEFT JOIN eq_brands b ON b.m IS NOT DISTINCT FROM s.maker
-   WHERE s.kind = 'equivalent' AND s.n NOT IN (SELECT n FROM oe)
-     AND s.n IS DISTINCT FROM (SELECT sap_art FROM own2)  -- the item's own article is not another brand's number
-
-   ORDER BY s.n, coalesce(b.brand, ''), s.prio
-),
-sup AS (SELECT DISTINCT ON (n) n, raw AS number, maker FROM shown WHERE kind = 'supplier' AND n NOT IN (SELECT n FROM oe) ORDER BY n),
 kit AS (SELECT DISTINCT ON (n) n, raw AS number, maker FROM shown WHERE kind = 'kit' ORDER BY n),
 lr_label AS (
   SELECT DISTINCT catalogue.norm_no(h."ItemCode") AS n, h."ItemCode" AS item_code, h."U_Item_Name" AS description
@@ -365,19 +337,14 @@ SELECT jsonb_build_object(
       'main', coalesce((SELECT j FROM pics_shaped WHERE url = catalogue.item_picture(p_oitm_id) LIMIT 1),
                        (SELECT j FROM pics_shaped ORDER BY prio, ord LIMIT 1)),
       'gallery', coalesce((SELECT jsonb_agg(j ORDER BY prio, ord) FROM pics_shaped), '[]'::jsonb)),
-  'oeNumbers', coalesce((SELECT jsonb_agg(jsonb_build_object('number', number, 'maker', maker, 'source', source,
-                   'alsoOurItemCode', CASE WHEN role = 'ours_lr' THEN (SELECT jsonb_build_object('itemCode', l.item_code, 'description', l.description) FROM lr_label l WHERE l.n = oe.n LIMIT 1) END)
-                   ORDER BY prio, (maker IS NULL), maker, number) FROM oe), '[]'::jsonb),
-  -- Other brands' numbers are often hundreds (one item has 26,000): only how many, by brand, here; the numbers
-  -- themselves on demand from catalogue.item_equivalents.
-  'equivalentsTotal', (SELECT count(*) FROM eq),
-  -- each brand with its count; `stocked`: SAP holds items of that brand (they come first)
-  'equivalentBrands', coalesce((SELECT jsonb_agg(jsonb_build_object('brand', b.brand, 'count', b.n, 'stocked', b.stocked)
-                                  ORDER BY b.stocked DESC, b.n DESC, b.brand NULLS LAST)
-                   FROM (SELECT brand, count(*) AS n, coalesce(brand = ANY (coalesce((SELECT brands FROM ours), '{}'::text[])), false) AS stocked
-                           FROM eq GROUP BY brand) b), '[]'::jsonb),
-  'equivalentsStocked', (SELECT count(*) FROM eq WHERE brand = ANY (coalesce((SELECT brands FROM ours), '{}'::text[]))),
-  'supplierNumbers', coalesce((SELECT jsonb_agg(jsonb_build_object('number', number, 'brand', maker) ORDER BY number) FROM sup), '[]'::jsonb),
+  -- The cross-reference OE numbers, at most 25 (owner, 10 Dec 2026): the main number, then the makers' numbers from the
+  -- catalogue, the extracted ones and SAP's item name; `oeNumbersTotal` says how many there are in all.
+  'oeNumbers', coalesce((SELECT jsonb_agg(x.j ORDER BY x.rn) FROM (
+                   SELECT row_number() OVER (ORDER BY prio, (maker IS NULL), maker, number) AS rn,
+                          jsonb_build_object('number', number, 'maker', maker, 'source', source,
+                   'alsoOurItemCode', CASE WHEN role = 'ours_lr' THEN (SELECT jsonb_build_object('itemCode', l.item_code, 'description', l.description) FROM lr_label l WHERE l.n = oe.n LIMIT 1) END) AS j
+                     FROM oe ORDER BY prio, (maker IS NULL), maker, number LIMIT 25) x), '[]'::jsonb),
+  'oeNumbersTotal', (SELECT count(*) FROM oe),
   'kitContents', coalesce((SELECT jsonb_agg(jsonb_build_object('number', number, 'maker', maker) ORDER BY number) FROM kit), '[]'::jsonb),
   'specifications', coalesce((SELECT jsonb_agg(jsonb_build_object('key', btrim(key), 'value', value, 'unit', nullif(btrim(unit), ''),
                    'kind', CASE WHEN lower(kind) IN ('fitment', 'reference', 'note') THEN lower(kind) ELSE 'spec' END, 'source', source)
@@ -410,91 +377,10 @@ SELECT jsonb_build_object(
 )
 $$;
 
--- Other brands' numbers for an item, on demand: one row per number and brand (spacing and brand spellings
--- folded), optionally one brand or numbers containing a search, a page at a time.
---   SELECT catalogue.item_equivalents('LR100255');                         -- first 100, by brand then number
---   SELECT catalogue.item_equivalents('LR100255', 'FEBI BILSTEIN');        -- one brand
---   SELECT catalogue.item_equivalents('LR100255', NULL, '1752', 0, 50);    -- numbers containing 1752
-DROP FUNCTION IF EXISTS catalogue.item_equivalents(text, text, text, integer, integer);  -- before the stocked-only switch
-CREATE OR REPLACE FUNCTION catalogue.item_equivalents(p_key text, p_brand text DEFAULT NULL, p_search text DEFAULT NULL,
-                                                      p_offset integer DEFAULT 0, p_limit integer DEFAULT 100,
-                                                      p_stocked_only boolean DEFAULT false) RETURNS jsonb
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public
--- planned for the item at hand on every call: a generic plan (Postgres' default after five calls) reads every item's rows
-SET plan_cache_mode = force_custom_plan AS $f$
-DECLARE
-  v_key  text := btrim(coalesce(p_key, ''));
-  v_id   integer;
-  v_out  jsonb;
-BEGIN
-  -- The item first (as catalogue.item_detail resolves a key), so the query below is planned for one row
-  IF v_key ~* '^oitm:[0-9]+$' THEN
-    SELECT id INTO v_id FROM public.oitm WHERE id = substr(v_key, 6)::int;
-  ELSIF v_key ~* '^tecdoc:[0-9]+$' THEN
-    SELECT id INTO v_id FROM public.oitm WHERE tecdoc_article_id = substr(v_key, 8)::int
-     ORDER BY (item_code IS NULL), catalogue.status_usable(lookup_status) DESC, id DESC LIMIT 1;
-  ELSE
-    SELECT id INTO v_id FROM public.oitm WHERE upper(item_code) = upper(v_key) ORDER BY id DESC LIMIT 1;
-  END IF;
-  IF v_id IS NULL THEN
-    RETURN jsonb_build_object('found', false, 'total', 0, 'offset', 0, 'numbers', '[]'::jsonb);
-  END IF;
-
-  WITH item AS (SELECT o.id, o.item_code, o.canonical_oem_number FROM public.oitm o WHERE o.id = v_id),
-  ours AS (SELECT catalogue.our_brands() AS brands),
-  oe AS (  -- the makers' numbers are shown as OE numbers (the same sources as item_facts), not again here
-    SELECT catalogue.norm_no(r.oem_number) AS n FROM public.oitm_cross_reference r
-     WHERE r.oitm_id = v_id AND coalesce(r.reference_type, 'oem') = 'oem'
-       AND (coalesce(btrim(r.manufacturer_name), '') = '' OR catalogue.maker_is_ours(r.manufacturer_name))
-    UNION SELECT catalogue.norm_no(canonical_oem_number) FROM item
-    UNION SELECT e.normalized FROM public.oitm_extracted_oems e WHERE e.oitm_id = v_id AND e.classification = 'oem'
-       AND (coalesce(btrim(e.suspected_manufacturer), '') = '' OR catalogue.maker_is_ours(e.suspected_manufacturer))
-    -- the item's own article (SAP) is not another brand's number either
-    UNION SELECT catalogue.norm_no(h."U_Article_No") FROM item JOIN public."NeonAutoHubProducts" h ON h."ItemCode" = item.item_code
-    UNION SELECT catalogue.norm_no(t) FROM item JOIN public."NeonAutoHubProducts" h ON h."ItemCode" = item.item_code,
-                 regexp_split_to_table(coalesce(h."ItemName", ''), '/') AS t
-           WHERE length(regexp_replace(t, '[^0-9]', '', 'g')) >= 5
-  ),
-  raw_eq AS (
-    SELECT r.oem_number, r.manufacturer_name, catalogue.norm_no(r.oem_number) AS n
-      FROM public.oitm_cross_reference r WHERE r.oitm_id = v_id AND r.reference_type = 'iam_equivalent'
-  ),
-  brands AS (SELECT m, catalogue.brand_of(m) AS brand FROM (SELECT DISTINCT manufacturer_name AS m FROM raw_eq) d),
-  our_codes AS (
-    SELECT catalogue.norm_no(item_code) AS c FROM public.oitm WHERE item_code IS NOT NULL
-    UNION SELECT catalogue.norm_no("ItemCode") FROM public."NeonAutoHubProducts" WHERE "ItemCode" IS NOT NULL
-  ),
-  eq AS (  -- one row per number and brand, whatever the spacing or the brand's spelling
-    SELECT DISTINCT ON (r.n, coalesce(b.brand, '')) btrim(regexp_replace(r.oem_number, '\+$', '')) AS number, r.n, b.brand
-      FROM raw_eq r LEFT JOIN brands b ON b.m IS NOT DISTINCT FROM r.manufacturer_name
-      LEFT JOIN our_codes oc ON oc.c = r.n, item
-     WHERE r.n IS NOT NULL AND r.n NOT IN (SELECT n FROM oe WHERE n IS NOT NULL)
-       AND r.n IS DISTINCT FROM catalogue.norm_no(item.item_code)
-       -- another item's code of a make whose codes cannot be part numbers is a leak (Land Rover's stay: docs/ITEM_DATA.md section 2)
-       AND (oc.c IS NULL OR r.n ~ '^LR[0-9]{6}$')
-
-     ORDER BY r.n, coalesce(b.brand, ''), length(r.oem_number) DESC
-  ),
-  flagged AS (SELECT eq.*, coalesce(eq.brand = ANY (coalesce((SELECT brands FROM ours), '{}'::text[])), false) AS stocked FROM eq),
-  picked AS (
-    SELECT * FROM flagged
-     WHERE (p_brand IS NULL OR brand = catalogue.brand_of(p_brand))
-       AND (NOT coalesce(p_stocked_only, false) OR stocked)
-       AND (coalesce(btrim(p_search), '') = '' OR n LIKE '%' || catalogue.norm_no(p_search) || '%')
-  )
-  SELECT jsonb_build_object(
-    'found', true,
-    'total', (SELECT count(*) FROM picked),
-    'offset', greatest(coalesce(p_offset, 0), 0),
-    'stocked', (SELECT count(*) FROM picked WHERE stocked),
-    -- brands we stock first, then by brand and number
-    'numbers', coalesce((SELECT jsonb_agg(jsonb_build_object('number', number, 'brand', brand, 'stocked', stocked) ORDER BY stocked DESC, brand NULLS LAST, n)
-                           FROM (SELECT * FROM picked ORDER BY stocked DESC, brand NULLS LAST, n
-                                 OFFSET greatest(coalesce(p_offset, 0), 0) LIMIT least(greatest(coalesce(p_limit, 100), 1), 500)) x), '[]'::jsonb))
-    INTO v_out;
-  RETURN v_out;
-END
-$f$;
+-- Suppliers' article numbers are not shown (owner, 10 Dec 2026): the on-demand function that served them is removed.
+DROP FUNCTION IF EXISTS catalogue.item_equivalents(text, text, text, integer, integer);
+DROP FUNCTION IF EXISTS catalogue.item_equivalents(text, text, text, integer, integer, boolean);
+DROP FUNCTION IF EXISTS catalogue.our_brands();
 
 -- The one reader.
 CREATE OR REPLACE FUNCTION catalogue.item_detail(p_key text, p_audience text DEFAULT 'public') RETURNS jsonb
@@ -674,8 +560,7 @@ CREATE INDEX IF NOT EXISTS ix_oitm_item_code_upper ON public.oitm (upper(item_co
 GRANT USAGE ON SCHEMA catalogue TO PUBLIC;
 GRANT EXECUTE ON FUNCTION catalogue.norm_no(text), catalogue.picture_source(text), catalogue.status_usable(text), catalogue.status_note(text),
   catalogue.item_picture(integer), catalogue.item_detail(text, text), catalogue.item_stock_prices(text[], text),
-  catalogue.item_equivalents(text, text, text, integer, integer, boolean), catalogue.item_group_of(text),
-  catalogue.maker_is_ours(text), catalogue.our_brands() TO PUBLIC;
+  catalogue.item_group_of(text), catalogue.maker_is_ours(text) TO PUBLIC;
 -- item_facts reads tables directly; it is called through item_detail (SECURITY DEFINER), not by apps.
 REVOKE ALL ON FUNCTION catalogue.item_facts(integer, jsonb) FROM PUBLIC;
 
