@@ -126,10 +126,18 @@ and `status.note` "Not in the parts catalogue yet".
   the item's own group: a BMW item keeps a Land Rover or Ford OE number it shares, never a Nissan, Citroën or Toyota
   one. A number with no maker recorded (SAP's item name, the main OE number) is kept. On the test sample this dropped
   605 of 3,137 OE numbers, all of makes we do not deal in.
-- **At most 25**, best first: numbers in their maker's own format first (`catalogue.oe_format_rank`), then the main
-  OE number, the makers' numbers from the catalogue (maker known first), the extracted ones, SAP's item name.
-  `oeNumbersTotal` says how many there are; show "25 of N" when it is more. On the test sample half the items had 4
-  or fewer, nine in ten 11 or fewer, and 7 of 432 more than 25 (the most 214).
+- **At most 25, every maker in turn.** `oeNumbersTotal` says how many there are; show "25 of N" when it is more.
+  The 25 are: the main OE number; then up to 12 numbers of the makes of the item's own group (`catalogue.item_group`:
+  BMW and MINI for a BM item; a number with no maker counts as the item's own); then every other maker in turn (its
+  first number, then its second…, makers with more numbers first); then the rest of the item's own. Numbers in their
+  maker's own format come before the rest (`catalogue.oe_format_rank`). Example: BM11615, a BMTSR lambda sensor with
+  795 numbers of 73 makers, shows 12 BMW numbers and one each of VW, Audi, Porsche, Ford, Mercedes-Benz, Seat,
+  Jaguar, Skoda, Rover, Land Rover and Ford USA. Before this rule (10 Dec 2026, owner) it showed 25 Audi numbers,
+  because makers were taken in alphabetical order.
+- **The item's own supplier article number is never an OE number**, wherever it was found (SAP's item name, the
+  extracted numbers, a cross reference): VAG10575 listed VIKA's `66980007901` as a BMW OE number. About 1,900 VIKA
+  items and 200 others had this. Only an item of brand `OE` has an article number that is an OE number
+  (`articleIsOeNumber`).
 - **The maker's format only orders, never hides.** Cross references labelled with a maker also hold suppliers'
   numbers (BM10855: `08.42.024`, `10-RS-0005`, `17SKV444` marked BMW, from source `articles-oem-backfill`). Formats
   are defined only where a make's numbers are regular: BMW/MINI (11 digits or 5+letter+5; the 7-digit short form
