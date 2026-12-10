@@ -16,6 +16,10 @@ transaction, takes a before-image (`catalogue_backup.*`) and writes audit rows (
 | 5 | `05_sap_brand_cleanup.py` | SAP `U_MdlTEST` set to the brand list, through `PATCH /api/sap/items/{code}`. Dry run by default | `python3 05_sap_brand_cleanup.py`, then `--apply --limit 20`, then `--apply` |
 | 6 | `06_compare.sql` | Read-only before/after check: no item may lose specifications; fewer OE numbers only where another make's numbers were dropped, a repeated form was listed once or the list passed 25 | `psql "$PARTSCATALOG_NEON_URL" -f 06_compare.sql` |
 
+**Update of 10 Dec 2026 (evening), after 01–04 were applied:** `04_item_detail.sql` changed (the 25 OE numbers spread
+across makers; the item's own supplier article number never listed as an OE number). Run 04 again; nothing else.
+`06_compare.sql` now calls the reader once per item (it took over an hour on Neon before).
+
 Then deactivate VAG10079 and the item coded `Item Code` in SAP by hand, and merge the app pull requests that
 switch to the reader (Sales App, Data-Sync-Hub, Odoo `vin_parts_shop`): they need 01–04 applied first.
 
