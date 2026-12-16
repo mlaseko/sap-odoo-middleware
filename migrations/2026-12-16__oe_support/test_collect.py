@@ -49,6 +49,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
 srv = http.server.HTTPServer(("127.0.0.1", 0), Fake)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 os.environ["OE_SUPPORT_API_BASE"] = f"http://127.0.0.1:{srv.server_port}"
+os.environ["OE_SUPPORT_NET_WAIT"] = "1"
 spec = importlib.util.spec_from_file_location("collect", os.path.join(HERE, "02_collect_oe_support.py"))
 c = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(c)
@@ -116,6 +117,31 @@ class Paging(unittest.TestCase):
             self.assertEqual(api.search("NOSUCH1", 10), ([], 1))
             with self.assertRaises(RuntimeError):
                 api.search("7L0698151Q", 10)  # needs 3 calls, 1 left
+
+
+class Network(unittest.TestCase):
+    def test_network_down_stops_cleanly(self):
+        import socket
+        dead = socket.socket(); dead.bind(("127.0.0.1", 0)); port = dead.getsockname()[1]; dead.close()
+        old = c.API_BASE
+        c.API_BASE = f"http://127.0.0.1:{port}"   # nothing listens: connection refused
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                api = c.Api("dummy", None, os.path.join(d, "calls.csv"))
+                with self.assertRaises(c.NetworkDown):
+                    api.search("7L0698151Q", 10)
+        finally:
+            c.API_BASE = old
+
+    def test_network_back_within_the_wait(self):
+        state = {"n": 0}
+
+        def flaky():
+            state["n"] += 1
+            if state["n"] == 1:
+                raise ConnectionError("down")
+            return "ok"
+        self.assertEqual(c.with_network("test", flaky), "ok")
 
 
 if __name__ == "__main__":

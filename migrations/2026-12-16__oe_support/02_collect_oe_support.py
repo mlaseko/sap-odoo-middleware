@@ -8,6 +8,9 @@ Run on the DGX, after 01_oe_support.sql. Owner decisions (11-16 Dec 2026):
     OE lists of at least half the articles found so far: those articles already cover it. A number found on fewer
     gets its own search, as it may reach other suppliers.
   * A number already searched for another item is reused from catalogue.oe_search: one search per number.
+  * Network down (the API or the database unreachable): it keeps retrying for 10 minutes, then stops cleanly with
+    exit code 3; items done are saved. run_batch.sh restarts it until the batch's call budget is used. An API error
+    that is not the network (e.g. 502 on a huge article) is recorded in catalogue.oe_search and the item finishes.
   * The endpoint: Equivalent OEM Numbers, GET /articles-oem/search-all-equal-oem-no/lang-id/4/article-oem-no/{no},
     100 rows a page. It returns every article carrying the number, each with its full OE list (oemBrand,
     oemDisplayNo). Rows repeat (once per image and maker label): articles are counted by articleId.
@@ -44,6 +47,7 @@ API_BASE = os.environ.get("OE_SUPPORT_API_BASE", "https://" + API_HOST)  # overr
 PER_PAGE = 100
 MAX_CANDIDATES = 3
 SKIP_SHARE = 0.5
+NET_WAIT = float(os.environ.get("OE_SUPPORT_NET_WAIT", "600"))  # seconds to keep retrying while the network is down
 PLAN_CSV = os.path.join(HERE, "oe_support_plan.csv")
 CALLS_CSV = os.path.join(HERE, "oe_support_calls.csv")
 
@@ -144,6 +148,33 @@ def plan_item(cands, cached, fetch):
     return articles, searched, skipped
 
 
+# ---------------------------------------------------------------- the network
+
+class NetworkDown(RuntimeError):
+    """The API or the database stayed unreachable for NET_WAIT seconds: stop cleanly; run_batch.sh restarts later."""
+
+
+class BudgetReached(RuntimeError):
+    pass
+
+
+def with_network(what, fn):
+    """Call fn(), retrying while the network is down (connection errors, timeouts), for up to NET_WAIT seconds."""
+    waited, pause = 0.0, min(10.0, NET_WAIT)
+    while True:
+        try:
+            return fn()
+        except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as e:
+            if isinstance(e, urllib.error.HTTPError):
+                raise
+            if waited >= NET_WAIT:
+                raise NetworkDown(f"{what}: network down for {int(waited)} s ({e})")
+            print(f"  {what}: network error ({e}); retrying in {int(pause)} s", flush=True)
+            time.sleep(pause)
+            waited += pause
+            pause = min(pause * 2, 120.0)
+
+
 # ---------------------------------------------------------------- the API
 
 class Api:
@@ -154,7 +185,7 @@ class Api:
 
     def get(self, number_shown, page):
         if self.max_calls is not None and self.calls >= self.max_calls:
-            raise RuntimeError("max-calls reached")
+            raise BudgetReached("max-calls reached")
         path = "/articles-oem/search-all-equal-oem-no/lang-id/4/article-oem-no/" + urllib.parse.quote(number_shown, safe="")
         url = API_BASE + path + "?" + urllib.parse.urlencode({"page": page, "perPage": PER_PAGE})
         req = urllib.request.Request(url, headers={"X-RapidAPI-Key": self.key, "X-RapidAPI-Host": API_HOST})
@@ -162,7 +193,7 @@ class Api:
             self.calls += 1
             t = time.time()
             try:
-                with urllib.request.urlopen(req, timeout=120) as r:
+                with with_network(f"API {number_shown} p{page}", lambda: urllib.request.urlopen(req, timeout=120)) as r:
                     body = json.load(r)
                     self.w.writerow([time.strftime("%Y-%m-%d %H:%M:%S"), number_shown, page, r.status, round(time.time() - t, 1)])
                     return body
@@ -219,7 +250,7 @@ def load_items(q, only):
     where = "AND o.item_code = ANY($1::text[])" if only else ""
     params = [only] if only else None
     for src in ('autohub_live."Products"', 'public."NeonAutoHubProducts"'):  # live SAP, else the copy
-        r = q(ITEMS_SQL % (src, where), params=params)
+        r = with_network("database", lambda: q(ITEMS_SQL % (src, where), params=params))
         if r is not None:
             return r["rows"], ("live" if "autohub" in src else "copy")
     raise SystemExit("Could not read the items from Parts_Catalog (is 01_oe_support.sql applied?)")
@@ -263,7 +294,7 @@ def save_item(qtx, item, searches, articles, searched, skipped, rows):
                   ON CONFLICT (oitm_id) DO UPDATE SET candidates = EXCLUDED.candidates, searched = EXCLUDED.searched,
                     skipped = EXCLUDED.skipped, articles = EXCLUDED.articles, computed_at = now()""",
                [item["oitm_id"], item["item_code"], item["cands"], searched, json.dumps(skipped), len(articles)]))
-    r = qtx(st)
+    r = with_network("database write", lambda: qtx(st))
     if isinstance(r, dict) and r.get("error"):
         raise RuntimeError(f"write failed for {item['item_code']}: {r}")
 
@@ -281,6 +312,8 @@ def main():
     ap.add_argument("--items", help="only these item codes, comma-separated")
     ap.add_argument("--max-calls", type=int, help="stop after this many API calls")
     ap.add_argument("--max-pages", type=int, default=10, help="pages per number (100 rows each), default 10")
+    ap.add_argument("--stop-at-total-calls", type=int,
+                    help="stop when the calls recorded in catalogue.oe_search reach this total (run_batch.sh uses it)")
     ap.add_argument("--refresh", action="store_true", help="redo items already done (searches stay cached)")
     ap.add_argument("--probe", metavar="OE_NUMBER", help="one search; print the answer's shape; write nothing")
     a = ap.parse_args()
@@ -322,7 +355,17 @@ def main():
               f"searches fewer. Nothing was called or written.")
         return
 
-    api = Api(os.environ["RAPIDAPI_KEY"], a.max_calls)
+    max_calls = a.max_calls
+    if a.stop_at_total_calls is not None:
+        r = with_network("database", lambda: q("SELECT coalesce(sum(calls), 0) AS n FROM catalogue.oe_search"))
+        used = int(r["rows"][0]["n"])
+        left = a.stop_at_total_calls - used
+        print(f"Calls recorded so far: {used}; budget left in this batch: {max(left, 0)}")
+        if left <= 0:
+            print("Budget reached.")
+            return 0
+        max_calls = left if max_calls is None else min(max_calls, left)
+    api = Api(os.environ["RAPIDAPI_KEY"], max_calls)
     cache = load_cached(q, {n for i in todo for n in i["cands"]})
     done = 0
     try:
@@ -335,7 +378,7 @@ def main():
                     arts, pages = api.search(shown, a.max_pages)
                     new[n] = {"display": shown, "status": "ok" if arts else "none", "articles": arts, "pages": pages,
                               "calls": api.calls - before, "error": None}
-                except RuntimeError:
+                except (BudgetReached, NetworkDown):
                     raise
                 except Exception as e:  # noqa: BLE001  recorded, the item goes on with what it has
                     arts = []
@@ -349,12 +392,21 @@ def main():
             save_item(qtx, i, new, arts, searched, skipped, rows)
             done += 1
             top = ", ".join(f"{r['display']} ({r['articles']})" for r in rows[:5])
+            errs = [n for n, x in new.items() if x["status"] == "error"]
+            if errs:
+                print(f"  {i['item_code']}: API error on {', '.join(errs)} (recorded in catalogue.oe_search; "
+                      f"redo later with --items {i['item_code']} --refresh)")
             print(f"{i['item_code']}: searched {len(searched)}, skipped {len(skipped)}, {len(arts)} articles, "
                   f"{len(rows)} OE numbers | {top} | calls so far {api.calls}")
-    except RuntimeError as e:
-        print(f"Stopped: {e}")
+    except NetworkDown as e:
+        print(f"Stopped, network down: {e}. Items done so far are saved; run again to continue.")
+        print(f"This run: {done} items, {api.calls} API calls.")
+        return 3
+    except BudgetReached:
+        print("Stopped: the call budget is used.")
     print(f"Done: {done} items, {api.calls} API calls. Calls logged to {CALLS_CSV}.")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)

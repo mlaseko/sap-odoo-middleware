@@ -5,7 +5,8 @@ is not in our data, so `02_collect_oe_support.py` asks the Auto Parts Catalog AP
 Numbers") and stores the answers in Parts_Catalog. The reader does not use the counts yet: that change follows the
 pilot. Contract: [docs/ITEM_DATA.md](../../docs/ITEM_DATA.md), section 4.
 
-**Rules:** up to 3 OE numbers from SAP's ItemName, in SAP's order (the article number is skipped unless a catalogue
+**Rules:** numbers are stored normalised (capitals, no spaces, dots or dashes: `7L0 698 151 H` and `7l0698151h`
+are one number), shown in the spelling most suppliers use. Up to 3 OE numbers from SAP's ItemName, in SAP's order (the article number is skipped unless a catalogue
 cross reference lists it under a car maker; no OE number in ItemName: the catalogue's main OE number). After each
 search the next number is skipped when it is already on the OE lists of at least half the articles found: those
 articles cover it. A number searched once is reused for every item. Only makes we deal in are counted.
@@ -47,11 +48,22 @@ numbers; each search is 1 call per 100 articles. The skip rule and reuse cut thi
    ```bash
    python3 02_collect_oe_support.py --apply --limit 20 --max-calls 200
    ```
-7. **The rest**, in batches sized to the RapidAPI plan, e.g.:
+7. **The rest, in the background**, in batches sized to the RapidAPI plan, e.g. 2,000 calls:
    ```bash
-   python3 02_collect_oe_support.py --apply --max-calls 2000
+   ./run_batch.sh 2000
    ```
-   Re-running continues where it stopped (items done are skipped; searches already made are reused).
+   It keeps running if the terminal closes or SSH drops (`nohup`), and writes to `batch.log`:
+   ```bash
+   tail -f batch.log
+   ```
+   (Ctrl+C stops watching, not the batch.) **Network down** (yours, or the DGX's): the script retries for 10
+   minutes, then stops cleanly (items done are saved) and `run_batch.sh` restarts it every 5 minutes until the
+   network is back, then continues where it stopped, until the batch's 2,000 calls are used. Three failures in a row
+   that are not the network stop the batch. To stop it yourself:
+   ```bash
+   kill "$(cat batch.pid)"
+   ```
+   A DGX restart ends the batch: start it again with the same command (the settings of step 3 first).
    `--items VAG10575,BM11615` runs only those items; `--refresh` redoes items already done.
 
 Every call is logged to `oe_support_calls.csv` (time, number, page, HTTP status, seconds).
