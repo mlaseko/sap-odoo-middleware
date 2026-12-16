@@ -1,0 +1,66 @@
+# OE support counts: how many supplier articles list each OE number (2026-12-16)
+
+The 25 OE numbers an item shows should be the ones most supplier articles list (owner, 11-16 Dec 2026). That count
+is not in our data, so `02_collect_oe_support.py` asks the Auto Parts Catalog API (RapidAPI, "Equivalent OEM
+Numbers") and stores the answers in Parts_Catalog. The reader does not use the counts yet: that change follows the
+pilot. Contract: [docs/ITEM_DATA.md](../../docs/ITEM_DATA.md), section 4.
+
+**Rules:** up to 3 OE numbers from SAP's ItemName, in SAP's order (the article number is skipped unless a catalogue
+cross reference lists it under a car maker; no OE number in ItemName: the catalogue's main OE number). After each
+search the next number is skipped when it is already on the OE lists of at least half the articles found: those
+articles cover it. A number searched once is reused for every item. Only makes we deal in are counted.
+
+**Size:** 9,417 items; 4,203 have 1 number to search, 2,407 have 2, 2,783 have 3, 24 none. At most 14,802 distinct
+numbers; each search is 1 call per 100 articles. The skip rule and reuse cut this; the pilot measures it.
+
+## Run on the DGX
+
+1. **Tables.** Paste `01_oe_support.sql` into the Neon SQL Editor (database Parts_Catalog, role neondb_owner), Run.
+
+2. **Get the script** (in a terminal on the DGX):
+   ```bash
+   cd ~ && git clone https://github.com/mlaseko/sap-odoo-middleware.git || (cd ~/sap-odoo-middleware && git pull)
+   ```
+   ```bash
+   cd ~/sap-odoo-middleware/migrations/2026-12-16__oe_support
+   ```
+
+3. **Settings**, without the values entering the command history:
+   ```bash
+   export RAPIDAPI_KEY="$(grep -m1 '^RAPIDAPI_KEY=' /home/molasdgx/molas_cleanup/pass_1_2/.env | cut -d= -f2- | tr -d "\"'")"
+   ```
+   The Parts_Catalog owner connection string (Neon: Connect, database Parts_Catalog, role neondb_owner): run the
+   line, paste the string, press Enter (nothing shows while you paste).
+   ```bash
+   read -rs PARTSCATALOG_NEON_URL && export PARTSCATALOG_NEON_URL
+   ```
+
+4. **Plan** (no API call, no write): writes `oe_support_plan.csv`.
+   ```bash
+   python3 02_collect_oe_support.py
+   ```
+5. **Probe** one number (1 call, no write) to see the answer's shape and paging:
+   ```bash
+   python3 02_collect_oe_support.py --probe 7L0698151H
+   ```
+6. **Pilot**: 20 items, at most 200 calls.
+   ```bash
+   python3 02_collect_oe_support.py --apply --limit 20 --max-calls 200
+   ```
+7. **The rest**, in batches sized to the RapidAPI plan, e.g.:
+   ```bash
+   python3 02_collect_oe_support.py --apply --max-calls 2000
+   ```
+   Re-running continues where it stopped (items done are skipped; searches already made are reused).
+   `--items VAG10575,BM11615` runs only those items; `--refresh` redoes items already done.
+
+Every call is logged to `oe_support_calls.csv` (time, number, page, HTTP status, seconds).
+
+**Check after the pilot** (Neon SQL Editor):
+```sql
+SELECT item_code, number, display, makers, articles FROM catalogue.oe_support WHERE item_code = 'VAG10575' ORDER BY articles DESC;
+SELECT item_code, searched, skipped, articles FROM catalogue.oe_support_item ORDER BY computed_at DESC LIMIT 20;
+SELECT sum(calls) AS calls, count(*) AS searches, round(avg(pages), 1) AS avg_pages FROM catalogue.oe_search;
+```
+
+Tests (no API, no database): `python3 test_collect.py`.

@@ -147,7 +147,9 @@ and `status.note` "Not in the parts catalogue yet".
 - **How many supplier articles list a number is not in our data.** Parts_Catalog holds TecDoc OE lists only for the
   articles behind our own items (VIKA, DPA, Borsehung, FEBI), and the other suppliers' articles only as article
   numbers (`iam_equivalent`), without their OE lists. Counting them needs the API ("Equivalent OEM Numbers",
-  `/articles-oem/search-all-equal-oem-no`); a later step.
+  `/articles-oem/search-all-equal-oem-no`): `migrations/2026-12-16__oe_support` collects the counts into
+  `catalogue.oe_support` (up to 3 SAP ItemName numbers searched per item; a number already on at least half the
+  articles found is not searched again). The reader does not use them yet: that change follows the pilot.
 - **The maker's format only orders, never hides.** Cross references labelled with a maker also hold suppliers'
   numbers (BM10855: `08.42.024`, `10-RS-0005`, `17SKV444` marked BMW, from source `articles-oem-backfill`). Formats
   are defined only where a make's numbers are regular: BMW/MINI (11 digits or 5+letter+5; the 7-digit short form
