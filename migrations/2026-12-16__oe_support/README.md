@@ -56,7 +56,9 @@ numbers; each search is 1 call per 100 articles. The skip rule and reuse cut thi
    ```bash
    tail -f batch.log
    ```
-   (Ctrl+C stops watching, not the batch.) **Network down** (yours, or the DGX's): the script retries for 10
+   (Ctrl+C stops watching, not the batch.) Options for the script go after the number:
+   `./run_batch.sh 15000 --max-pages 3` reads at most 3 pages (300 rows) per OE number, which keeps the run within a
+   20,000-call month (the first 1,110 items averaged 1.9 calls per search; VAG brake pads have up to 7 pages). **Network down** (yours, or the DGX's): the script retries for 10
    minutes, then stops cleanly (items done are saved) and `run_batch.sh` restarts it every 5 minutes until the
    network is back, then continues where it stopped, until the batch's 2,000 calls are used. Three failures in a row
    that are not the network stop the batch. To stop it yourself:
