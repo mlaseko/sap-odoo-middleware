@@ -4,7 +4,7 @@
 -- rules the old readers used (Sales App server/product-details.ts; Data-Sync-Hub getOitmArticleDetail).
 -- Expected: no item has fewer specifications than before (a combined value that only repeats others aside); fewer
 -- OE numbers only where numbers of makes we do not deal in were dropped, a number repeated in another form was listed
--- once ('37140141444part', BMW's 7-digit form of an 11-digit number listed), the item's own supplier article number was
+-- once ('37140141444part', BMW's 7-digit form of an 11-digit number listed, Mercedes' A4634205500 = 4634205500), the item's own supplier article number was
 -- among them (VIKA 66980007901) or the list passed 25 (owner, 10 Dec 2026);
 -- fewer pictures only for the 14 PDFs and LR100120; brands differ where the old reader showed the donor's brand or a
 -- different spelling.
@@ -33,7 +33,8 @@ SELECT o.id, o.item_code,
                 SELECT catalogue.norm_no(r.oem_number) FROM public.oitm_cross_reference r
                  WHERE r.oitm_id = o.id AND coalesce(r.reference_type, 'oem') = 'oem') y WHERE n IS NOT NULL)
    SELECT count(*) FROM z a WHERE EXISTS (SELECT 1 FROM z b WHERE b.n <> a.n AND (b.n = regexp_replace(a.n, '(PART|KIT|CPL[0-9]?|SET[0-9]?)$', '')
-                                       OR (a.n ~ '^[0-9]{7}$' AND b.n ~ '^[0-9]{11}$' AND right(b.n, 7) = a.n)))) AS repeated_forms,
+                                       OR (a.n ~ '^[0-9]{7}$' AND b.n ~ '^[0-9]{11}$' AND right(b.n, 7) = a.n)
+                                       OR (a.n ~ '^A[0-9]{10}' AND b.n = substr(a.n, 2))))) AS repeated_forms,
   0 AS own_article_numbers,  -- the old count took only the main number and the cross references, which keep the article
   (SELECT count(*) FROM jsonb_array_elements(o.d->'oeNumbers') e WHERE jsonb_typeof(e->'alsoOurItemCode') = 'object') AS lr_numbers_kept,
   (SELECT count(*) FROM public.oitm_specification s WHERE s.oitm_id = o.id) AS old_specs,

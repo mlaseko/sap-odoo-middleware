@@ -3,7 +3,7 @@
 -- Why (owner, 11-16 Dec 2026): the 25 OE numbers an item shows should be the ones most supplier articles list. That
 -- count is not in our data (Parts_Catalog holds TecDoc OE lists only for the articles behind our own items), so
 -- 02_collect_oe_support.py asks the Auto Parts Catalog API ("Equivalent OEM Numbers") and stores the answers here.
--- The reader (catalogue.item_detail) does not use these tables yet: that change follows the pilot.
+-- The reader (catalogue.item_detail, 04 of 2026-12-10__item_detail) ranks the OE numbers by these counts.
 --
 --   catalogue.oe_search        one row per OE number searched: the articles carrying it, each with its OE list.
 --                              Shared by every item carrying that number, so a number is searched once.

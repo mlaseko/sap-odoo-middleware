@@ -187,6 +187,28 @@ raw_nums AS (
     FROM public.neon_germax_products gp, regexp_split_to_table(coalesce(gp.oem_part_number, ''), '\s+') AS g(t)
    WHERE gp.item_code = (SELECT item_code FROM o) AND length(regexp_replace(g.t, '[^0-9]', '', 'g')) >= 5
 ),
+-- The OE support counts (sap-odoo-middleware migrations/2026-12-16__oe_support, owner 11-18 Dec 2026): for each car-maker
+-- number, how many supplier articles list it, among the articles found for up to 3 of the item's SAP numbers.
+sup_item AS (SELECT articles FROM catalogue.oe_support_item WHERE oitm_id = p_oitm_id),
+sup_count AS (SELECT number AS n, articles FROM catalogue.oe_support WHERE oitm_id = p_oitm_id),
+-- VAG numbers carry their part group in the middle (7L0 698 151 H: 698 = brake pads; 615 = brake discs). A VAG item's
+-- groups are those of its own VAG numbers (SAP's ItemName, the main number, the catalogue's cross references).
+vag_groups AS (
+  SELECT DISTINCT substr(catalogue.norm_no(raw), 4, 3) AS g FROM raw_nums
+   WHERE kind = 'oem' AND source <> 'extracted' AND catalogue.norm_no(raw) ~ '^[0-9A-Z]{3}[0-9]{6}[A-Z]{0,3}$'
+     AND catalogue.item_group_of((SELECT own_code FROM own2)) = 'VAG'
+),
+-- Numbers many suppliers list are added: listed by at least 10% of the item's articles (and at least 2), notes such as
+-- "Part of 11127823181", "(10x)" or "... kit" left out, and on a VAG item a VAG number only of the item's own part
+-- groups (pad-and-disc kits list disc numbers on pad articles).
+raw_sup AS (
+  SELECT s.display AS raw, 'oem' AS kind, s.makers[1] AS maker, 'suppliers' AS source, 7 AS prio, NULL::bigint AS pos
+    FROM catalogue.oe_support s, sup_item i
+   WHERE s.oitm_id = p_oitm_id AND s.articles >= greatest(2, ceil(i.articles * 0.10))
+     AND s.display !~ '[()]' AND s.display !~* '\m(part|of|for|use|kit|set|cpl)\M'
+     AND NOT (s.number ~ '^[0-9A-Z]{3}[0-9]{6}[A-Z]{0,3}$' AND EXISTS (SELECT 1 FROM vag_groups)
+              AND substr(s.number, 4, 3) NOT IN (SELECT g FROM vag_groups))
+),
 nums AS (
   SELECT n.*, catalogue.norm_no(n.raw) AS n,
          CASE WHEN catalogue.norm_no(n.raw) = (SELECT own_code FROM own2) THEN 'own'
@@ -199,7 +221,7 @@ nums AS (
                    AND coalesce(p_sap->>'brand', (SELECT original_brand_normalized FROM o), '') <> 'OE' THEN 'article'
               WHEN oc.c IS NOT NULL AND catalogue.norm_no(n.raw) ~ '^LR[0-9]{6}$' THEN 'ours_lr'
               WHEN oc.c IS NOT NULL THEN 'ours' END AS role
-    FROM raw_nums n LEFT JOIN our_codes oc ON oc.c = catalogue.norm_no(n.raw)
+    FROM (SELECT * FROM raw_nums UNION ALL SELECT * FROM raw_sup) n LEFT JOIN our_codes oc ON oc.c = catalogue.norm_no(n.raw)
    WHERE catalogue.norm_no(n.raw) IS NOT NULL
 ),
 -- Land Rover: our item codes (LR1xxxxx) share the format of Land Rover OE numbers, and some are real OE numbers
@@ -214,24 +236,28 @@ oe_all AS (
   SELECT DISTINCT ON (n) n, btrim(regexp_replace(raw, '\+$', '')) AS number, replace(maker, '_', ' ') AS maker, source, prio, role
     FROM shown WHERE kind = 'oem' ORDER BY n, prio, (maker IS NULL)
 ),
--- A number already listed in another form is not listed again: with 'part', 'kit', 'cpl' or 'set' added, or BMW's
--- 7-digit short form of an 11-digit number listed (0141444 of 37140141444).
+-- A number already listed in another form is not listed again: with 'part', 'kit', 'cpl' or 'set' added, BMW's
+-- 7-digit short form of an 11-digit number listed (0141444 of 37140141444), or Mercedes' A-prefixed form.
 oe_dedup AS (
   SELECT a.*, catalogue.oe_format_rank(a.maker, a.number) AS fmt,
          upper(regexp_replace(coalesce(a.maker, ''), '[^A-Za-z0-9]', '', 'g')) AS maker_key FROM oe_all a
    WHERE NOT EXISTS (SELECT 1 FROM oe_all b WHERE b.n <> a.n AND b.n = regexp_replace(a.n, '(PART|KIT|CPL[0-9]?|SET[0-9]?)$', ''))
      AND NOT (a.n ~ '^[0-9]{7}$' AND EXISTS (SELECT 1 FROM oe_all b WHERE b.n ~ '^[0-9]{11}$' AND right(b.n, 7) = a.n))
+     -- Mercedes-Benz writes its numbers with or without the leading A (A4634205500 = 4634205500)
+     AND NOT (a.n ~ '^A[0-9]{10}' AND EXISTS (SELECT 1 FROM oe_all b WHERE b.n = substr(a.n, 2)))
 ),
 -- How many of our sources list each number (SAP's ItemName, the catalogue's main number, each cross-reference source,
 -- the extracted numbers, Germax's list), and its place in SAP's ItemName.
 -- (An article number SAP lists counts too: it is shown only when a catalogue cross reference lists it under a car
 -- maker, as AUTOSTAR's BMW 37146784696 on BM10855.)
 oe_src AS (
-  SELECT n, count(DISTINCT source) AS sources, min(pos) FILTER (WHERE source = 'sap_item_name') AS sap_pos
+  SELECT n, count(DISTINCT source) FILTER (WHERE source <> 'suppliers') AS sources,
+         min(pos) FILTER (WHERE source = 'sap_item_name') AS sap_pos
     FROM nums WHERE kind IN ('oem', 'confirm') AND (role IS NULL OR role IN ('ours_lr', 'article')) GROUP BY n
 ),
--- Which 25 are shown (owner, 10 Dec 2026): SAP's ItemName numbers first, in SAP's order (the numbers the business
--- recorded); then the numbers more of our sources confirm. Within that, every maker gets its turn. The main OE number first; then, among numbers in
+-- Which 25 are shown (owner, 10-18 Dec 2026): SAP's ItemName numbers first, in SAP's order (the numbers the business
+-- recorded); then, every maker in turn, the numbers most supplier articles list (listed_by, from catalogue.oe_support),
+-- then the numbers more of our sources confirm. Within that, every maker gets its turn. The main OE number first; then, among numbers in
 -- their maker's format, up to 12 of the makes of the item's own group (BMW and MINI for a BM item; a number with no
 -- maker counts as the item's own); then every other maker in turn, its first number, then its second, and so on (makers
 -- with more numbers first); then the rest of the item's own. So a BMW lambda sensor with 795 numbers of 73 makers shows
@@ -240,16 +266,16 @@ oe_turns AS (
   SELECT d.*,
          (d.maker_key = '' OR EXISTS (SELECT 1 FROM catalogue.item_group g, unnest(g.oe_makers) mk
                                         WHERE g.prefix = catalogue.item_group_of((SELECT own_code FROM own2)) AND d.maker_key LIKE mk || '%')) AS own_make,
-         row_number() OVER (PARTITION BY d.maker_key ORDER BY d.fmt, d.prio, d.number) AS turn,
+         row_number() OVER (PARTITION BY d.maker_key ORDER BY coalesce(sc.articles, 0) DESC, d.fmt, d.prio, d.number) AS turn,
          count(*) OVER (PARTITION BY d.maker_key) AS maker_count,
-         coalesce(src.sources, 1) AS sources, src.sap_pos
-    FROM oe_dedup d LEFT JOIN oe_src src ON src.n = d.n
+         coalesce(src.sources, 0) AS sources, src.sap_pos, coalesce(sc.articles, 0) AS listed_by
+    FROM oe_dedup d LEFT JOIN oe_src src ON src.n = d.n LEFT JOIN sup_count sc ON sc.n = d.n
 ),
 oe AS (
   -- the item's own makes get 12 places in all, SAP's numbers and the main number included
   SELECT t.*, CASE WHEN t.prio = 1 OR t.sap_pos IS NOT NULL THEN 0
                    WHEN t.own_make AND row_number() OVER (PARTITION BY t.own_make
-                                                          ORDER BY (t.prio <> 1 AND t.sap_pos IS NULL), t.sources DESC, t.fmt, t.turn,
+                                                          ORDER BY (t.prio <> 1 AND t.sap_pos IS NULL), t.listed_by DESC, t.sources DESC, t.fmt, t.turn,
                                                                    t.maker_count DESC, t.maker, t.number) <= 12 THEN 1
                    WHEN NOT t.own_make THEN 2 ELSE 3 END AS tier
     FROM oe_turns t
@@ -414,11 +440,11 @@ SELECT jsonb_build_object(
   -- The cross-reference OE numbers, at most 25 (owner, 10 Dec 2026), chosen as the `oe` step above says (the main
   -- number, then every maker in turn, the item's own makes first); `oeNumbersTotal` says how many there are in all.
   'oeNumbers', coalesce((SELECT jsonb_agg(x.j ORDER BY x.rn) FROM (
-                   SELECT row_number() OVER (ORDER BY (sap_pos IS NULL), sap_pos, (prio <> 1), tier = 3, sources DESC, fmt, tier, turn, maker_count DESC, maker, number) AS rn,
+                   SELECT row_number() OVER (ORDER BY (sap_pos IS NULL), sap_pos, (prio <> 1), tier = 3, fmt, tier, turn, maker_count DESC, listed_by DESC, sources DESC, maker, number) AS rn,
                           jsonb_build_object('number', number, 'maker', maker, 'source', source,
-                                             'confirmedBy', sources, 'inSap', sap_pos IS NOT NULL,
+                                             'confirmedBy', sources, 'inSap', sap_pos IS NOT NULL, 'listedBy', NULLIF(listed_by, 0),
                    'alsoOurItemCode', CASE WHEN role = 'ours_lr' THEN (SELECT jsonb_build_object('itemCode', l.item_code, 'description', l.description) FROM lr_label l WHERE l.n = oe.n LIMIT 1) END) AS j
-                     FROM oe ORDER BY (sap_pos IS NULL), sap_pos, (prio <> 1), tier = 3, sources DESC, fmt, tier, turn, maker_count DESC, maker, number LIMIT 25) x), '[]'::jsonb),
+                     FROM oe ORDER BY (sap_pos IS NULL), sap_pos, (prio <> 1), tier = 3, fmt, tier, turn, maker_count DESC, listed_by DESC, sources DESC, maker, number LIMIT 25) x), '[]'::jsonb),
   'oeNumbersTotal', (SELECT count(*) FROM oe),
   'kitContents', coalesce((SELECT jsonb_agg(jsonb_build_object('number', number, 'maker', maker) ORDER BY number) FROM kit), '[]'::jsonb),
   'specifications', coalesce((SELECT jsonb_agg(jsonb_build_object('key', btrim(key), 'value', value, 'unit', nullif(btrim(unit), ''),

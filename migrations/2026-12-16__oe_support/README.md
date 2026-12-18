@@ -2,8 +2,12 @@
 
 The 25 OE numbers an item shows should be the ones most supplier articles list (owner, 11-16 Dec 2026). That count
 is not in our data, so `02_collect_oe_support.py` asks the Auto Parts Catalog API (RapidAPI, "Equivalent OEM
-Numbers") and stores the answers in Parts_Catalog. The reader does not use the counts yet: that change follows the
+Numbers") and stores the answers in Parts_Catalog, where the reader ranks by them. The reader change came after the
 pilot. Contract: [docs/ITEM_DATA.md](../../docs/ITEM_DATA.md), section 4.
+
+**Collected 16-18 Dec 2026:** 9,358 items, 643,873 counts, 17,539 calls, 1 API error (VAG13915, HTTP 500). The
+reader uses them since `../2026-12-10__item_detail/04_item_detail.sql` was changed on 18 Dec: run 04 again after
+merging.
 
 **Rules:** numbers are stored normalised (capitals, no spaces, dots or dashes: `7L0 698 151 H` and `7l0698151h`
 are one number), shown in the spelling most suppliers use. Up to 3 OE numbers from SAP's ItemName, in SAP's order (the article number is skipped unless a catalogue
