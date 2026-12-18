@@ -133,11 +133,18 @@ and `status.note` "Not in the parts catalogue yet".
      article number in it is skipped unless a catalogue cross reference lists it under a car maker (AUTOSTAR's BMW
      `37146784696` on BM10855 stays). `U_OE_Numbers` is not used.
   2. **The catalogue's main OE number.**
-  3. **The rest, the numbers more of our sources confirm first.** The sources: SAP's ItemName, the catalogue's main
-     number, each cross-reference source (the TecDoc pass, supplier scrapes…), the extracted numbers, and Germax's own
-     OE list (`neon_germax_products.oem_part_number`, which only confirms: it never adds a number, as it also holds
-     notes such as "Use for LR034220 Front Left"). Each number carries `confirmedBy` (how many sources list it) and
-     `inSap`.
+  3. **The rest, the numbers most supplier articles list first** (`listedBy`, from `catalogue.oe_support`, owner 18 Dec
+     2026), then those more of our sources confirm (`confirmedBy`: SAP's ItemName, the main number, each
+     cross-reference source, the extracted numbers, Germax's list, which only confirms).
+     **Numbers we do not hold are added** when many suppliers list them: listed by at least **10% of the item's
+     articles** (and at least 2). VAG10575 (VIKA brake pads, 85 articles) goes from 4 numbers to 21, adding
+     7L6698151C (81), 7L0698151D (80), the Porsche 955 351 939 00-08 and Mercedes 4634205500 (49); rarer revisions
+     listed by 2-8 articles (7L0698151A: 6) are not shown, but stay in `catalogue.oe_support`. Notes are left out
+     ("Part of 11127823181", "(10x)", "... kit"). **On a VAG item an added VAG number must be of the item's own part
+     group**, the middle three digits of its own VAG numbers (7L0 698 151 H: 698 brake pads); pad-and-disc kits list
+     disc numbers (1J0 615 115, group 615) on pad articles, arm kits tie-rod numbers (4F0 419 811 C) on control arms.
+     On the test sample this filter dropped 180 of 1,342 numbers above the 10% line. Numbers we already hold are
+     never dropped by these rules.
   4. **Every maker in turn** among equally confirmed numbers: up to 12 places in all for the makes of the item's own
      group (`catalogue.item_group`: BMW and MINI for a BM item; a number with no maker counts as the item's own;
      SAP's numbers count toward the 12); then every other maker, its first number, then its second… (makers with
@@ -146,8 +153,11 @@ and `status.note` "Not in the parts catalogue yet".
      Jaguar, Skoda, Rover, Land Rover and Ford USA; before the maker rule it showed 25 Audi numbers.
 - **How many supplier articles list a number is not in our data.** Parts_Catalog holds TecDoc OE lists only for the
   articles behind our own items (VIKA, DPA, Borsehung, FEBI), and the other suppliers' articles only as article
-  numbers (`iam_equivalent`), without their OE lists. Counting them needs the API ("Equivalent OEM Numbers",
-  `/articles-oem/search-all-equal-oem-no`); a later step.
+  numbers (`iam_equivalent`), without their OE lists. So the counts come from the API ("Equivalent OEM Numbers",
+  `/articles-oem/search-all-equal-oem-no`): `migrations/2026-12-16__oe_support` collected them into
+  `catalogue.oe_support` (16-18 Dec 2026: 9,358 items, 643,873 counts, 17,539 calls; up to 3 SAP ItemName numbers
+  searched per item, at most 3 pages each; a number already on at least half the articles found is not searched
+  again). Refreshing them is a new run of that script (it costs API calls).
 - **The maker's format only orders, never hides.** Cross references labelled with a maker also hold suppliers'
   numbers (BM10855: `08.42.024`, `10-RS-0005`, `17SKV444` marked BMW, from source `articles-oem-backfill`). Formats
   are defined only where a make's numbers are regular: BMW/MINI (11 digits or 5+letter+5; the 7-digit short form
@@ -156,7 +166,7 @@ and `status.note` "Not in the parts catalogue yet".
   it would also have dropped genuine numbers (BMW `11515A05704`, Porsche `955 606 275 05`, Mercedes `N000000003905`).
 - **A number already listed in another form is not listed again** (and not counted): with `part`, `kit`, `cpl` or
   `set` added (`37140141444part`), or BMW's 7-digit short form of an 11-digit number listed (`0141444` of
-  `37140141444`).
+  `37140141444`), or Mercedes' A-prefixed form (`A4634205500` = `4634205500`).
 
 ## 5. Brand
 
