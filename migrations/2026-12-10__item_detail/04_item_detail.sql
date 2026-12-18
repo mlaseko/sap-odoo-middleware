@@ -242,7 +242,9 @@ oe_dedup AS (
   SELECT a.*, catalogue.oe_format_rank(a.maker, a.number) AS fmt,
          upper(regexp_replace(coalesce(a.maker, ''), '[^A-Za-z0-9]', '', 'g')) AS maker_key FROM oe_all a
    WHERE NOT EXISTS (SELECT 1 FROM oe_all b WHERE b.n <> a.n AND b.n = regexp_replace(a.n, '(PART|KIT|CPL[0-9]?|SET[0-9]?)$', ''))
-     AND NOT (a.n ~ '^[0-9]{7}$' AND EXISTS (SELECT 1 FROM oe_all b WHERE b.n ~ '^[0-9]{11}$' AND right(b.n, 7) = a.n))
+     -- BMW's short form: the last 7 characters of an 11-character number listed, digits only (0141444 of 37140141444)
+     -- or with the letter of BMW's newer numbers (5A05704 of 11515A05704)
+     AND NOT (a.n ~ '^[0-9A-Z]{7}$' AND EXISTS (SELECT 1 FROM oe_all b WHERE b.n ~ '^[0-9]{5}[0-9A-Z]{6}$' AND right(b.n, 7) = a.n))
      -- Mercedes-Benz writes its numbers with or without the leading A (A4634205500 = 4634205500)
      AND NOT (a.n ~ '^A[0-9]{10}' AND EXISTS (SELECT 1 FROM oe_all b WHERE b.n = substr(a.n, 2)))
 ),

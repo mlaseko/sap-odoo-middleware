@@ -165,8 +165,8 @@ and `status.note` "Not in the parts catalogue yet".
   fluids, Porsche 11 digits). Other makes, and numbers with no maker, count as in format. A strict filter was not used:
   it would also have dropped genuine numbers (BMW `11515A05704`, Porsche `955 606 275 05`, Mercedes `N000000003905`).
 - **A number already listed in another form is not listed again** (and not counted): with `part`, `kit`, `cpl` or
-  `set` added (`37140141444part`), or BMW's 7-digit short form of an 11-digit number listed (`0141444` of
-  `37140141444`), or Mercedes' A-prefixed form (`A4634205500` = `4634205500`).
+  `set` added (`37140141444part`), or BMW's 7-character short form of an 11-character number listed (`0141444` of
+  `37140141444`, `5A05704` of `11515A05704`), or Mercedes' A-prefixed form (`A4634205500` = `4634205500`).
 
 ## 5. Brand
 

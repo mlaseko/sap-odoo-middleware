@@ -33,7 +33,7 @@ SELECT o.id, o.item_code,
                 SELECT catalogue.norm_no(r.oem_number) FROM public.oitm_cross_reference r
                  WHERE r.oitm_id = o.id AND coalesce(r.reference_type, 'oem') = 'oem') y WHERE n IS NOT NULL)
    SELECT count(*) FROM z a WHERE EXISTS (SELECT 1 FROM z b WHERE b.n <> a.n AND (b.n = regexp_replace(a.n, '(PART|KIT|CPL[0-9]?|SET[0-9]?)$', '')
-                                       OR (a.n ~ '^[0-9]{7}$' AND b.n ~ '^[0-9]{11}$' AND right(b.n, 7) = a.n)
+                                       OR (a.n ~ '^[0-9A-Z]{7}$' AND b.n ~ '^[0-9]{5}[0-9A-Z]{6}$' AND right(b.n, 7) = a.n)
                                        OR (a.n ~ '^A[0-9]{10}' AND b.n = substr(a.n, 2))))) AS repeated_forms,
   0 AS own_article_numbers,  -- the old count took only the main number and the cross references, which keep the article
   (SELECT count(*) FROM jsonb_array_elements(o.d->'oeNumbers') e WHERE jsonb_typeof(e->'alsoOurItemCode') = 'object') AS lr_numbers_kept,
